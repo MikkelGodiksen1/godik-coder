@@ -217,6 +217,7 @@ pub fn run() {
             commands::agent::agent_switch_model,
             commands::agent::agent_switch_ken_model,
             commands::agent::agent_enhance_prompt,
+            commands::agent::agent_dictation_transcribe,
             commands::agent::agent_commands,
             windows::setup_windows,
             windows::new_window,

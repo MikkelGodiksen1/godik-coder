@@ -9245,6 +9245,11 @@ select {
     animation: none !important;
   }
 }
+/* Dictating (macOS Ctrl+Z): the box wears the recording colour. */
+.inputwrap.dictating,
+.inputwrap.dictating:focus-within {
+  border-color: color-mix(in srgb, var(--error) 70%, var(--border));
+}
 .inputwrap.dragover {
   border-color: var(--primary);
   background: color-mix(in srgb, var(--primary) 8%, var(--surface-1));

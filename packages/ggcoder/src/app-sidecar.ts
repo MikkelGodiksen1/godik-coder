@@ -153,6 +153,7 @@ import { handleTaskRoutes } from "./app-sidecar/task-routes.js";
 import { handleRunControlRoutes } from "./app-sidecar/run-control-routes.js";
 import { handleAuthRoutes } from "./app-sidecar/auth-routes.js";
 import { handleIntegrationRoutes } from "./app-sidecar/integration-routes.js";
+import { handleDictationRoutes } from "./app-sidecar/dictation-routes.js";
 import { handleMcpRoutes } from "./app-sidecar/mcp-routes.js";
 import { finishShellRun, handleShellRoutes } from "./app-sidecar/shell-routes.js";
 import { ShellRunner } from "./app-sidecar/shell-runs.js";
@@ -2749,6 +2750,7 @@ async function createSession(
     if (handleIntegrationRoutes(routeCtx, req, res, url, method)) return;
     if (handleMcpRoutes(routeCtx, req, res, url, method)) return;
     if (handleShellRoutes(routeCtx, req, res, url, method)) return;
+    if (handleDictationRoutes(req, res, url, method)) return;
 
     json(res, 404, { error: "not found" });
   }
