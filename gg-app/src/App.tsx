@@ -211,6 +211,8 @@ import { Composer, type ShellMenu } from "./Composer";
 import { UpdateBanner } from "./UpdateBanner";
 import { usePromptHistory } from "./usePromptHistory";
 import { usePromptEnhance } from "./usePromptEnhance";
+import { useDictation } from "./useDictation";
+import { isMacPlatform } from "./platform";
 import { shellCommandFromInput, shellItemFromHistory, useShellRuns } from "./useShellRuns";
 import { filterShellSuggestions, shellEnterPicks } from "./shell-menu";
 import "./App.css";
@@ -1014,6 +1016,20 @@ function App(): React.ReactElement {
     },
     [autosizeInput],
   );
+
+  // Push-to-dictate (macOS Ctrl+Z): the transcript lands at the cursor, unsent.
+  const [dictationEnabled] = useState(() => isMacPlatform());
+  const insertDictation = useCallback((value: string, nextCaret: number) => {
+    setInput(value);
+    setCaret(nextCaret);
+    setHistoryIndex(null);
+    setEnhancement((e) => (e && e.plain !== value ? null : e));
+  }, []);
+  const dictation = useDictation({
+    enabled: dictationEnabled,
+    inputRef,
+    onInsert: insertDictation,
+  });
 
   // Re-measure once font metrics are settled: an early draft (a restored one,
   // or fast typing right at launch) can be measured before the final face is
@@ -3507,6 +3523,7 @@ function App(): React.ReactElement {
                   navigateHistory={navigateHistory}
                   submit={submit}
                   requestCancel={requestCancel}
+                  dictation={dictation}
                 />
               }
             />

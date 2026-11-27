@@ -684,6 +684,21 @@ export interface EnhanceResult {
 }
 
 /**
+ * Transcribe a push-to-dictate recording (base64, no data: prefix). The
+ * sidecar holds the Groq key; failures throw with its user-facing message.
+ */
+export async function transcribeDictation(audio: string, mimeType: string): Promise<string> {
+  await waitForReady();
+  const result = await invoke<unknown>("agent_dictation_transcribe", { audio, mimeType });
+  if (!result || typeof result !== "object" || !("text" in result)) {
+    throw new Error("Transcription came back unreadable. Try again.");
+  }
+  if (typeof result.text !== "string")
+    throw new Error("Transcription came back unreadable. Try again.");
+  return result.text;
+}
+
+/**
  * Rewrite the current draft into a tighter, terminology-correct prompt using
  * the active model. Throws with a user-facing message on failure (the caller
  * surfaces it via toast).

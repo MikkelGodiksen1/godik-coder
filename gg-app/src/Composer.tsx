@@ -13,6 +13,7 @@ import {
 } from "./agent";
 import { AttachmentBar } from "./AttachmentBar";
 import type { PendingAttachment } from "./attachments";
+import type { Dictation } from "./useDictation";
 import { EnhanceDissolve } from "./EnhanceDissolve";
 import { FileMentionMenu } from "./FileMentionMenu";
 import { FloatingSurface } from "./FloatingSurface";
@@ -88,6 +89,8 @@ export interface ComposerProps {
   requestCancel: () => void;
   // Replaces the attach button (the live preview puts its element picker here).
   leadAction?: ReactNode;
+  /** Push-to-dictate (macOS Ctrl+Z); absent where it isn't bound. */
+  dictation?: Dictation;
 }
 
 /** The `!` command picker's state; App owns it, the composer drives it. */
@@ -170,9 +173,11 @@ export function Composer({
   submit,
   requestCancel,
   leadAction,
+  dictation,
 }: ComposerProps): React.ReactElement {
   const keyAction = sendKeyAction({ shellMode, running, kenRunning, autopilotReviewing });
   const stopping = keyAction !== "send";
+  const dictationPhase = dictation?.phase ?? "idle";
   return (
     <div
       ref={composerRef}
@@ -180,7 +185,7 @@ export function Composer({
         scheduleInvalid ? " schedule-invalid" : ""
       }${kenActive || orderMode ? " ken-active" : ""}${orderMode ? " order-active" : ""}${
         shellMode ? " shell-mode" : ""
-      }`}
+      }${dictationPhase !== "idle" ? " dictating" : ""}`}
     >
       <WorkingBeam active={running || kenRunning || autopilotReviewing} />
       {scheduleDraft && (
@@ -391,6 +396,34 @@ export function Composer({
           never moves. It stays on the text's line while the draft fits one
           line, and drops below with the field once the text wraps. */}
         <div className="inputactions-trailing">
+          <span className="dictation-status" role="status">
+            {dictation && dictationPhase !== "idle" && (
+              <button
+                type="button"
+                className="key key-sm dictation-key"
+                data-phase={dictationPhase}
+                title={
+                  dictationPhase === "recording"
+                    ? "Stop and transcribe (Ctrl+Z). Esc cancels."
+                    : "Transcribing your recording. Esc cancels."
+                }
+                aria-disabled={dictationPhase === "transcribing" || undefined}
+                onClick={() => {
+                  if (dictationPhase === "recording") dictation.stop();
+                }}
+              >
+                <span
+                  className="led"
+                  data-state={dictationPhase === "recording" ? "rec" : "run"}
+                  aria-hidden="true"
+                />
+                {dictationPhase === "recording" ? "Recording" : "Transcribing\u2026"}
+                {dictationPhase === "recording" && (
+                  <span className="dictation-hint">{"\u2303Z done \u00b7 esc cancel"}</span>
+                )}
+              </button>
+            )}
+          </span>
           {/* Enhance sits beside send, in the row, once there's a draft to
             improve: no floating pill over the box's edge. */}
           {!enhanceAnim && (

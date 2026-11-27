@@ -1221,6 +1221,27 @@ pub(crate) async fn agent_enhance_prompt(
     Ok(body)
 }
 
+/// Proxy: transcribe a push-to-dictate recording (base64 audio). The sidecar
+/// holds the Groq key and formats its errors. Returns `{ text }`.
+#[tauri::command]
+pub(crate) async fn agent_dictation_transcribe(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    audio: String,
+    mime_type: String,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/dictation/transcribe", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "audio": audio, "mimeType": mime_type }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
 /// Proxy: best-effort Anthropic prompt-cache prewarm (fire-and-forget; 202).
 #[tauri::command]
 pub(crate) async fn agent_prewarm(

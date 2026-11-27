@@ -670,6 +670,35 @@
   color: var(--primary);
 }
 
+/* Dictation (macOS Ctrl+Z): the recording/transcribing readout beside send. */
+.dictation-status {
+  display: flex;
+  align-items: center;
+}
+.dictation-status:empty {
+  display: none;
+}
+.dictation-key {
+  animation: fade-in var(--dur-pop-in) var(--ease-out) backwards;
+}
+.dictation-key[data-phase="recording"] {
+  color: var(--error);
+}
+.dictation-key[data-phase="transcribing"] {
+  color: var(--primary);
+  cursor: default;
+}
+.dictation-hint {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.led[data-state="rec"] {
+  background: var(--error);
+  box-shadow: 0 0 5px var(--error);
+  animation: led-blink 0.9s steps(2, jump-none) infinite;
+  animation-play-state: var(--loop-play-state, running);
+}
+
 /* ── Readout rail ── */
 .deck-rail {
   display: flex;
