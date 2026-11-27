@@ -56,10 +56,10 @@ describe("brand.ts", () => {
 const UNBRANDED = /(?<![\w/.-])(?:Ken Kai|Ken|GG Coder|GG)(?![\w/-]|\.\.)/;
 // changelog.ts stays byte-identical to upstream; changelog-brand.ts brands it.
 const SKIP_FILES = new Set(["changelog.ts", "brand.ts"]);
-// Deliberate upstream names: an on-disk folder that must keep its name, and
+// Deliberate upstream names: on-disk folders that must keep their names, and
 // upstream's highlight terms, which WhatsNewParts maps through brandText.
 const ALLOWED: Readonly<Record<string, readonly RegExp[]>> = {
-  "motion-workspace.ts": [/MOTION_FOLDER_NAME = "GG Motion"/],
+  "motion-workspace.ts": [/MOTION_FOLDER_NAME = "GG Motion"/, /CHAT_FOLDER_NAME = "GG Chat"/],
   "WhatsNewParts.tsx": [/^\s*"(Send to GG Coder|@Ken)",$/],
 };
 
@@ -79,10 +79,14 @@ describe("whitelabel guard", () => {
     expect(files.length).toBeGreaterThan(100);
     const hits = files.flatMap(([file, source]) => {
       const allowed = ALLOWED[file.slice(file.lastIndexOf("/") + 1)] ?? [];
-      return codeLines(source)
-        .map((line, i) => ({ line, at: `${file}:${i + 1}` }))
-        .filter(({ line }) => UNBRANDED.test(line) && !allowed.some((ok) => ok.test(line)))
-        .map(({ line, at }) => `${at}: ${line.trim()}`);
+      return (
+        codeLines(source)
+          .map((line, i) => ({ line, at: `${file}:${i + 1}` }))
+          // The critters' "GG!" is gamer for "good game", not the agent.
+          .filter(({ line }) => UNBRANDED.test(line.replace(/"GG!"/g, '""')))
+          .filter(({ line }) => !allowed.some((ok) => ok.test(line)))
+          .map(({ line, at }) => `${at}: ${line.trim()}`)
+      );
     });
     expect(hits).toEqual([]);
   });

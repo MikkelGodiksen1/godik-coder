@@ -19,11 +19,6 @@ import {
   providerHtmlErrorMessage,
 } from "../errors.js";
 import { StreamResult } from "../utils/event-stream.js";
-import {
-  CLAUDE_CODE_FALLBACK_VERSION,
-  claudeCliUserAgent,
-  getClaudeCliUserAgent,
-} from "../claude-code-version.js";
 import { mergeProviderOptions } from "../utils/provider-options.js";
 import {
   downgradeUnsupportedImages,
@@ -57,9 +52,7 @@ import {
  * The SDK constructor parses config, computes auth headers, and sets up the
  * fetch dispatcher. Node's undici pool already reuses TCP connections, but
  * the SDK overhead itself (config parsing, header computation) repeats on
- * every call. Keyed by the identity-relevant fields (apiKey, baseUrl,
- * userAgent) so a mid-session model switch (which may change the UA) gets a
- * fresh client.
+ * every call. Keyed by the identity-relevant fields (apiKey, baseUrl).
  */
 const anthropicClientCache = new Map<string, Anthropic>();
 
@@ -122,8 +115,7 @@ export const anthropicServerFallback = {
 };
 
 function serverFallbackKey(options: StreamOptions): string {
-  const auth = options.apiKey?.startsWith("sk-ant-oat") ? "oauth" : "key";
-  return `${options.baseUrl ?? process.env.ANTHROPIC_BASE_URL ?? ""}|${auth}`;
+  return options.baseUrl ?? process.env.ANTHROPIC_BASE_URL ?? "";
 }
 
 /**
@@ -180,20 +172,8 @@ export function sumUsageIterations(usage: unknown): IterationTotals | null {
   return totals;
 }
 
-/** OAuth callers that don't pass `userAgent` get the live Claude Code version. */
-async function withClaudeUserAgent<T extends { apiKey?: string; userAgent?: string }>(
-  options: T,
-): Promise<T> {
-  if (options.userAgent || !options.apiKey?.startsWith("sk-ant-oat")) return options;
-  return { ...options, userAgent: await getClaudeCliUserAgent() };
-}
-
 function createClient(options: StreamOptions): Anthropic {
-  const isOAuth = options.apiKey?.startsWith("sk-ant-oat");
-  const userAgent = isOAuth
-    ? (options.userAgent ?? claudeCliUserAgent(CLAUDE_CODE_FALLBACK_VERSION))
-    : "";
-  const cacheKey = `${options.apiKey ?? ""}|${options.baseUrl ?? ""}|${userAgent}`;
+  const cacheKey = `${options.apiKey ?? ""}|${options.baseUrl ?? ""}`;
 
   // Skip cache when a custom fetch is provided (tests, React Native, etc.) —
   // the cached client would carry the wrong fetch implementation.
@@ -203,21 +183,11 @@ function createClient(options: StreamOptions): Anthropic {
   }
 
   const client = new Anthropic({
-    ...(isOAuth
-      ? { apiKey: null as unknown as string, authToken: options.apiKey }
-      : { apiKey: options.apiKey }),
+    apiKey: options.apiKey,
     ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
     // Default transport lifts undici's 300s header/body caps (see provider-fetch.ts).
     fetch: options.fetch ?? providerFetch,
     maxRetries: 0,
-    ...(isOAuth
-      ? {
-          defaultHeaders: {
-            "user-agent": userAgent,
-            "x-app": "cli",
-          },
-        }
-      : {}),
   });
 
   // Only cache production clients (no custom fetch override).
@@ -248,18 +218,14 @@ export async function prewarmAnthropicCache(options: {
   tools?: StreamOptions["tools"];
   serverTools?: StreamOptions["serverTools"];
   baseUrl?: string;
-  userAgent?: string;
   cacheRetention?: StreamOptions["cacheRetention"];
   signal?: AbortSignal;
 }): Promise<void> {
   try {
-    const client = createClient(
-      await withClaudeUserAgent({
-        apiKey: options.apiKey,
-        baseUrl: options.baseUrl,
-        userAgent: options.userAgent,
-      } as StreamOptions),
-    );
+    const client = createClient({
+      apiKey: options.apiKey,
+      baseUrl: options.baseUrl,
+    } as StreamOptions);
     const cacheControl = toAnthropicCacheControl(options.cacheRetention ?? "long", options.baseUrl);
     const { system, messages } = toAnthropicMessages(
       [
@@ -268,16 +234,6 @@ export async function prewarmAnthropicCache(options: {
       ],
       cacheControl,
     );
-    const isOAuth = options.apiKey.startsWith("sk-ant-oat");
-    const fullSystem = isOAuth
-      ? [
-          {
-            type: "text" as const,
-            text: "You are Claude Code, Anthropic's official CLI for Claude.",
-          },
-          ...(system ?? []),
-        ]
-      : system;
     const tools = options.tools?.length
       ? toAnthropicTools(options.tools, {
           cacheControl,
@@ -286,7 +242,7 @@ export async function prewarmAnthropicCache(options: {
           enableFineGrainedToolStreaming: fineGrainedToolStreamingEnabled(),
         })
       : undefined;
-    if (estimatePrefixTokens(fullSystem, tools) < anthropicMinCacheableTokens(options.model)) {
+    if (estimatePrefixTokens(system, tools) < anthropicMinCacheableTokens(options.model)) {
       return;
     }
     await client.messages.create(
@@ -294,7 +250,7 @@ export async function prewarmAnthropicCache(options: {
         model: options.model,
         max_tokens: 1,
         messages,
-        ...(fullSystem ? { system: fullSystem as Anthropic.MessageCreateParams["system"] } : {}),
+        ...(system ? { system: system as Anthropic.MessageCreateParams["system"] } : {}),
         ...(tools
           ? {
               tools: [
@@ -307,14 +263,10 @@ export async function prewarmAnthropicCache(options: {
       {
         signal: options.signal ?? undefined,
         ...(() => {
-          // Mirror runStream's beta headers for the parts that affect caching:
-          // OAuth identity betas + the extended-cache-ttl beta, without which a
-          // 1-h pre-warm silently writes a 5-min cache and expires before the
+          // Mirror runStream's extended-cache-ttl beta, without which a 1-h
+          // pre-warm silently writes a 5-min cache and expires before the
           // user's first turn.
-          const betas = [
-            ...(isOAuth ? ["claude-code-20250219", "oauth-2025-04-20"] : []),
-            ...(cacheControl?.ttl === "1h" ? ["extended-cache-ttl-2025-04-11"] : []),
-          ];
+          const betas = cacheControl?.ttl === "1h" ? ["extended-cache-ttl-2025-04-11"] : [];
           return betas.length ? { headers: { "anthropic-beta": betas.join(",") } } : {};
         })(),
       },
@@ -329,8 +281,7 @@ export function streamAnthropic(options: StreamOptions): StreamResult {
 }
 
 async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, StreamResponse> {
-  const client = createClient(await withClaudeUserAgent(options));
-  const isOAuth = options.apiKey?.startsWith("sk-ant-oat");
+  const client = createClient(options);
   // Prewarm uses a single non-streaming request: the stream flag is not part of
   // the prompt-cache key, and a 1-token response needs no incremental events.
   const useStreaming = options.streaming !== false && !options.prewarm;
@@ -361,7 +312,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
       ? planDeferredTools(options.tools, options.deferredTools, downgradedMessages)
       : undefined;
   const toolReferences = deferredPlan?.loaded;
-  const { system: rawSystem, messages } = toAnthropicMessages(downgradedMessages, cacheControl, {
+  const { system, messages } = toAnthropicMessages(downgradedMessages, cacheControl, {
     fallbackBlocks: useServerFallback,
     toolReferences,
   });
@@ -371,17 +322,6 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
     options.speed === "fast" &&
     options.provider === "anthropic" &&
     isDirectAnthropicApi(options.baseUrl);
-
-  // OAuth tokens require Claude Code identity in the system prompt
-  const system = isOAuth
-    ? [
-        {
-          type: "text" as const,
-          text: "You are Claude Code, Anthropic's official CLI for Claude.",
-        },
-        ...(rawSystem ?? []),
-      ]
-    : rawSystem;
 
   let maxTokens = options.maxTokens ?? 4096;
   let thinking: Anthropic.ThinkingConfigParam | undefined;
@@ -420,8 +360,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
     ...(outputConfig
       ? { output_config: outputConfig as unknown as Anthropic.MessageCreateParams["output_config"] }
       : {}),
-    ...(options.temperature != null && !thinking ? { temperature: options.temperature } : {}),
-    ...(options.topP != null ? { top_p: options.topP } : {}),
+    // API version 2026-10-21 (SDK 1.x) rejects temperature/top_p/top_k with a 400.
     ...(options.stop ? { stop_sequences: options.stop } : {}),
     ...((deferredPlan?.live ?? options.tools)?.length ||
     options.serverTools?.length ||
@@ -488,12 +427,11 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
   // Caller-supplied provider-specific body fields; they only fill unset fields.
   const params = mergeProviderOptions(baseParams, options.providerOptions);
 
-  // Adaptive thinking models (Fable 5.1, Opus 5.5/5, Opus 4.8/4.7/4.6, Sonnet 5.5/5, Haiku 5.5)
+  // Adaptive thinking models (Fable 5.2/5.1, Opus 5.5/5, Opus 4.8/4.7/4.6, Sonnet 5.5/5, Haiku 5.5)
   // don't need the interleaved-thinking beta — they have it built in.
   const hasAdaptiveThinking = isAdaptiveThinkingModel(options.model);
 
   const betaHeaders = [
-    ...(isOAuth ? ["claude-code-20250219", "oauth-2025-04-20"] : []),
     ...(options.compaction ? ["compact-2026-01-12"] : []),
     ...(options.clearToolUses ? ["context-management-2025-06-27"] : []),
     // Eager tool-input streaming beta — opt-in only (see
@@ -573,7 +511,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
       yield* synthesizeEventsFromMessage(message);
       return messageToResponse(message);
     } catch (err) {
-      throw toError(err, { fastMode: useFastMode });
+      throw toError(err, { fastMode: useFastMode, provider: options.provider });
     }
   }
 
@@ -748,7 +686,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
                 const snippet =
                   rawPartial.length > 200 ? `${rawPartial.slice(0, 200)}\u2026` : rawPartial;
                 throw new ProviderError(
-                  "anthropic",
+                  options.provider,
                   `Tool "${accum.toolName}" input JSON was truncated in the stream ` +
                     `(${rawPartial.length} bytes): ${snippet}; ${(parseErr as Error).message}`,
                   { cause: parseErr },
@@ -868,7 +806,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
       }
     }
   } catch (err) {
-    throw toError(err, { fastMode: useFastMode });
+    throw toError(err, { fastMode: useFastMode, provider: options.provider });
   }
 
   // Race-condition safety: if the SDK's stream ended (or error'd) before the
@@ -876,7 +814,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
   // Treat that as a transport failure so the agent loop retries instead of
   // presenting a phantom empty reply.
   if (!receivedAnyEvent) {
-    throw new ProviderError("anthropic", "Stream ended without producing any events.", {
+    throw new ProviderError(options.provider, "Stream ended without producing any events.", {
       statusCode: 504,
     });
   }
@@ -890,7 +828,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
   // transport failure (same bucket as a mid-stream socket destroy). The partial
   // body is surfaced on `cause` for debugging, never silently returned.
   if (stopReason === null) {
-    throw new ProviderError("anthropic", "Stream ended before completion (no stop_reason).", {
+    throw new ProviderError(options.provider, "Stream ended before completion (no stop_reason).", {
       statusCode: 504,
       cause: { partialContent: contentParts, outputTokens },
     });
@@ -1069,7 +1007,13 @@ function readUnifiedRateLimit(headers: unknown): { rejected: boolean; resetsAt?:
   return { rejected: status === "rejected", ...(resetsAt ? { resetsAt } : {}) };
 }
 
-function toError(err: unknown, context?: { fastMode?: boolean }): ProviderError {
+function toError(
+  err: unknown,
+  context?: { fastMode?: boolean; provider?: StreamOptions["provider"] },
+): ProviderError {
+  // Anthropic-compatible third parties (MiniMax) ride this transport; name them
+  // in errors so a MiniMax problem never reads as "Anthropic usage limit".
+  const provider = context?.provider ?? "anthropic";
   // Already normalized (e.g. the truncated-tool-JSON guard in runStream throws a
   // ProviderError whose cause is the SyntaxError). Pass it through untouched so
   // its statusCode and cause chain survive for agent-loop's retry classifiers
@@ -1160,21 +1104,21 @@ function toError(err: unknown, context?: { fastMode?: boolean }): ProviderError 
       const usageMessage = /usage limit reached/i.test(message)
         ? message
         : `usage limit reached: ${message}`;
-      return new ProviderError("anthropic", usageMessage, {
+      return new ProviderError(provider, usageMessage, {
         statusCode: err.status,
         ...(requestId ? { requestId } : {}),
         cause: err,
       });
     }
 
-    return new ProviderError("anthropic", message, {
+    return new ProviderError(provider, message, {
       statusCode: err.status,
       ...(requestId ? { requestId } : {}),
       cause: err,
     });
   }
   if (err instanceof Error) {
-    return new ProviderError("anthropic", err.message, { cause: err });
+    return new ProviderError(provider, err.message, { cause: err });
   }
-  return new ProviderError("anthropic", String(err));
+  return new ProviderError(provider, String(err));
 }

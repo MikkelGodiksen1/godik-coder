@@ -71,6 +71,7 @@ import { formatUserError } from "./utils/error-handler.js";
 import type { Message, Provider, ThinkingLevel } from "@kenkaiiii/gg-ai";
 import type { ThemeName } from "./ui/theme/theme.js";
 import { AuthStorage, readStoredBaseUrlSync } from "./core/auth-storage.js";
+import { apiKeyStorageKeys } from "@kenkaiiii/gg-core";
 import { SessionManager, type TurnMetricPayload } from "./core/session-manager.js";
 import { ensureAppDirs, getAppPaths, loadSavedSettings, projectScopeAllowed } from "./config.js";
 import { initLogger, log, closeLogger } from "./core/logger.js";
@@ -104,7 +105,7 @@ import {
   getModelsForProvider,
   isPaidModel,
 } from "./core/model-registry.js";
-import { MCPClientManager, getAllMcpServers } from "./core/mcp/index.js";
+import { MCPClientManager, getAllMcpServers, usesZaiMcpServers } from "./core/mcp/index.js";
 import { runLogin, runLogout, runDoctor } from "./cli/auth.js";
 import { runMcp } from "./cli/mcp.js";
 import {
@@ -176,7 +177,7 @@ function printHelp(): void {
       "--provider <name>",
       "AI provider (anthropic, xiaomi, openai, gemini, glm, moonshot, minimax, deepseek, openrouter, sakana, xai)",
     ],
-    ["--model <name>", "Model to use (e.g. claude-sonnet-5, gpt-6-astra)"],
+    ["--model <name>", "Model to use (e.g. claude-sonnet-5, gpt-6.2-astra)"],
     ["--max-turns <n>", "Maximum agent turns per prompt"],
     ["--system-prompt <text>", "Replace the system prompt entirely"],
     ["--agent-prompt <text>", "Sub-agent body composed with tools/context/environment"],
@@ -394,13 +395,15 @@ function main(): void {
   const provider: Provider = saved.provider ?? "anthropic";
 
   function getHardcodedDefault(p: string): string {
-    if (p === "openai") return "gpt-6.1-sol";
+    if (p === "openai") return "gpt-6.2-sol";
     if (p === "gemini") return "gemini-3.1-flash-lite";
-    if (p === "glm") return "glm-5.3";
+    if (p === "glm") return "glm-5.4";
     if (p === "moonshot") return "kimi-k3";
-    if (p === "minimax") return "MiniMax-M3";
+    if (p === "minimax") return "MiniMax-M3.1-Flash";
     if (p === "deepseek") return "deepseek-v4-pro";
     if (p === "huggingface") return "moonshotai/Kimi-K2.7-Code";
+    if (p === "opencode") return "opencode/kimi-k3";
+    if (p === "opencode-go") return "opencode-go/kimi-k3";
     if (p === "openrouter") return "qwen/qwen3.8-max";
     if (p === "sakana") return "fugu";
     if (p === "xai") return "grok-4.7";
@@ -490,11 +493,11 @@ async function runInkTUI(opts: {
   // refresh token (preferredProvider expired) doesn't crash startup — we
   // fall back to whichever other provider actually resolved. Keyed by
   // auth-storage key (not always the provider id) — e.g. Xiaomi splits into
-  // "xiaomi" (Token Plan) and "xiaomi-credits" (API Credits, required for
-  // mimo-v2.6-pro-ultraspeed) since a user may hold either or both.
+  // "xiaomi" (Token Plan) and "xiaomi-credits" (API Credits) since a user may
+  // hold either or both.
   const credentialsByProvider: Record<
     string,
-    { accessToken: string; accountId?: string; projectId?: string; baseUrl?: string }
+    { accessToken: string; accountId?: string; baseUrl?: string }
   > = {};
   const expiredProviders: Provider[] = [];
   for (const p of loggedInProviders) {
@@ -512,7 +515,6 @@ async function runInkTUI(opts: {
         credentialsByProvider[key] = {
           accessToken: resolved.accessToken,
           accountId: resolved.accountId,
-          projectId: resolved.projectId,
           baseUrl: resolved.baseUrl,
         };
         resolvedAny = true;
@@ -597,7 +599,6 @@ async function runInkTUI(opts: {
   const creds = {
     accessToken: cached.accessToken,
     accountId: cached.accountId,
-    projectId: cached.projectId,
     refreshToken: "", // not needed downstream; SDK only uses accessToken
     expiresAt: Number.POSITIVE_INFINITY,
   };
@@ -644,6 +645,7 @@ async function runInkTUI(opts: {
     clearReadTracker,
     lspManager,
     debugManager,
+    browserManager,
     subAgentManager,
   } = await createTools(cwd, {
     agents,
@@ -673,8 +675,11 @@ async function runInkTUI(opts: {
   let initialMcpConnectPromise: Promise<AgentTool[]> | undefined;
   const connectInitialMcpTools = async (): Promise<AgentTool[]> => {
     initialMcpConnectPromise ??= (async () => {
-      const providerApiKey =
-        provider === "glm" ? credentialsByProvider["glm"]?.accessToken : undefined;
+      const providerApiKey = usesZaiMcpServers(provider, model)
+        ? apiKeyStorageKeys("glm")
+            .map((key) => credentialsByProvider[key]?.accessToken)
+            .find(Boolean)
+        : undefined;
       const servers = await getAllMcpServers(provider, providerApiKey, cwd, {
         allowProjectScope: projectScopeAllowed(
           savedSettings.trustProjectMcpServers,
@@ -710,6 +715,8 @@ async function runInkTUI(opts: {
     processManager.shutdownAll();
     lspManager?.shutdownAll();
     debugManager?.shutdown();
+    // Playwright also kills its browsers on exit; this covers a normal close.
+    void browserManager?.shutdown();
     mcpManager.dispose().catch(() => {});
   });
 
@@ -832,7 +839,6 @@ async function runInkTUI(opts: {
                     model,
                     apiKey: creds.accessToken,
                     accountId: creds.accountId,
-                    projectId: creds.projectId,
                     baseUrl: cached.baseUrl,
                     contextWindow,
                     targetTokens: policy.targetTokens,
@@ -991,7 +997,6 @@ async function runInkTUI(opts: {
     thinking: opts.thinkingLevel,
     apiKey: creds.accessToken,
     accountId: creds.accountId,
-    projectId: creds.projectId,
     cwd,
     theme: opts.theme,
     loggedInProviders,
@@ -1048,13 +1053,15 @@ async function runSessions(): Promise<void> {
   const provider: Provider = saved2.provider ?? "anthropic";
 
   function getDefault(p: string): string {
-    if (p === "openai") return "gpt-6.1-sol";
+    if (p === "openai") return "gpt-6.2-sol";
     if (p === "gemini") return "gemini-3.1-flash-lite";
-    if (p === "glm") return "glm-5.3";
+    if (p === "glm") return "glm-5.4";
     if (p === "moonshot") return "kimi-k3";
-    if (p === "minimax") return "MiniMax-M3";
+    if (p === "minimax") return "MiniMax-M3.1-Flash";
     if (p === "deepseek") return "deepseek-v4-pro";
     if (p === "huggingface") return "moonshotai/Kimi-K2.7-Code";
+    if (p === "opencode") return "opencode/kimi-k3";
+    if (p === "opencode-go") return "opencode-go/kimi-k3";
     if (p === "sakana") return "fugu";
     if (p === "xai") return "grok-4.7";
     return "claude-opus-5-5";
@@ -1523,9 +1530,17 @@ async function resolveActiveProvider(
     "minimax",
     "deepseek",
     "openrouter",
+    "opencode-go",
+    "opencode",
     "sakana",
     "xai",
   ];
+  // Retired sign-ins (old Claude, Codex, Kimi, Grok or Google tokens) are never
+  // used. Tell the user once, then remove them.
+  for (const retired of await authStorage.legacySignIns()) {
+    if (!(await authStorage.takeLegacySignIn(retired.provider))) continue;
+    console.warn(chalk.yellow(`⚠ ${retired.message}\n  Run "ggcoder login" to connect again.`));
+  }
   const loggedInProviders: Provider[] = [];
   for (const p of allProviders) {
     if (await authStorage.hasProviderAuth(p)) loggedInProviders.push(p);

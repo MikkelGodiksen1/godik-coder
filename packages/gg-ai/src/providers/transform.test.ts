@@ -12,11 +12,13 @@ import {
   toGlmReasoningEffort,
   toLocalReasoningEffort,
   toOpenAIReasoningEffort,
+  effortForRequest,
   toCodexReasoningEffort,
 } from "./transform.js";
 import { supportsStrictToolSampling } from "../utils/strict-tool-schema.js";
 import type { Message, Tool } from "../types.js";
 import { markContinuesTurn } from "../utils/turn-continuation.js";
+import { markCacheAnchor } from "../utils/cache-anchor.js";
 
 const exampleTools: Tool[] = [
   {
@@ -331,11 +333,14 @@ describe("Anthropic transform", () => {
       expect(marks(messages, long)).toEqual([long, undefined, long]);
     });
 
-    it("advances the 1-h anchor onto the tail once a run is long", () => {
+    // Regression: switching the tail to 1 h after 6 rounds re-wrote the whole
+    // tool loop, because a 1-h breakpoint never reads the 5-min entries.
+    it("keeps the tail at 5 min for a long ordinary tool loop", () => {
       const messages: Message[] = [{ role: "user", content: "fix it" }];
-      for (let i = 0; i < 6; i++) messages.push(call(`c${i}`), result(`c${i}`));
-      expect(marks(messages, long).at(-1)).toEqual(long);
-      expect(marks(messages.slice(0, -2), long).at(-1)).toEqual(short);
+      for (let i = 0; i < 30; i++) {
+        messages.push(call(`c${i}`), result(`c${i}`));
+        expect(marks(messages, long).at(-1)).toEqual(short);
+      }
     });
 
     it("treats a runtime notice as part of the tool loop, not a new turn", () => {
@@ -365,6 +370,114 @@ describe("Anthropic transform", () => {
       const messages: Message[] = [{ role: "user", content: "fix it" }, call("a"), result("a")];
 
       expect(marks(messages, short)).toEqual([undefined, undefined, short]);
+    });
+
+    it("adds a 5-min breakpoint at a cache-anchor hint inside the run", () => {
+      // A prune after the hint then re-sends only what follows it (live Haiku 5.5:
+      // read 75.8K / wrote 18.3K after a prune, vs read 0 / wrote 94.1K without).
+      const messages: Message[] = [
+        { role: "user", content: "fix it" },
+        call("a"),
+        markCacheAnchor(result("a")),
+        call("b"),
+        result("b"),
+      ];
+
+      expect(marks(messages, short)).toEqual([undefined, undefined, short, undefined, short]);
+      // With system and tools that is 4 breakpoints, the API cap.
+      const { system, messages: wire } = toAnthropicMessages(
+        [{ role: "system", content: "sys" }, ...messages],
+        short,
+      );
+      const tools = toAnthropicTools(exampleTools, { cacheControl: short });
+      const count = (value: unknown) => JSON.stringify(value).split('"cache_control"').length - 1;
+      expect(count(system) + count(tools) + count(wire)).toBe(4);
+    });
+
+    it("ignores a cache-anchor hint on a 1-h route", () => {
+      // The hint would displace the 1-h opening anchor and, as a 1-h breakpoint,
+      // could not be built from the 5-min tail entries: a fresh 1-h write.
+      const messages: Message[] = [
+        { role: "user", content: "fix it" },
+        call("a"),
+        markCacheAnchor(result("a")),
+        call("b"),
+        result("b"),
+      ];
+
+      expect(marks(messages, long)).toEqual([long, undefined, undefined, undefined, short]);
+      const blocking: Message[] = [
+        ...messages,
+        {
+          role: "assistant",
+          content: [{ type: "tool_call", id: "w", name: "wait_agent", args: {} }],
+        },
+        result("w"),
+      ];
+      expect(marks(blocking, long)).toEqual([
+        long,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        long,
+      ]);
+    });
+
+    it("ignores a cache-anchor hint from an earlier turn or at the tail", () => {
+      const messages: Message[] = [
+        { role: "user", content: "fix it" },
+        call("a"),
+        markCacheAnchor(result("a")),
+        { role: "assistant", content: "done" },
+        { role: "user", content: "now test it" },
+        call("b"),
+        result("b"),
+      ];
+
+      // Settling the earlier turn stripped its thinking: the hint is behind the edit.
+      expect(marks(messages, short)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        short,
+      ]);
+      // A turn-opening request has nothing inside its run to pin.
+      expect(marks(messages.slice(0, 5), short)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        short,
+      ]);
+      // A hint on the tail is just the tail.
+      expect(
+        marks([{ role: "user", content: "go" }, call("a"), markCacheAnchor(result("a"))], short),
+      ).toEqual([undefined, undefined, short]);
+    });
+
+    it("keeps a hint across a mid-run message that continues the turn", () => {
+      const messages: Message[] = [
+        { role: "user", content: "fix it" },
+        call("a"),
+        markCacheAnchor(result("a")),
+        call("b"),
+        result("b"),
+        markContinuesTurn({ role: "user", content: "a worker finished" }),
+      ];
+
+      expect(marks(messages, short)).toEqual([
+        undefined,
+        undefined,
+        short,
+        undefined,
+        undefined,
+        short,
+      ]);
     });
   });
 
@@ -408,6 +521,42 @@ describe("Anthropic transform", () => {
     const content = out[1]?.content as unknown as Array<Record<string, unknown>>;
     expect(content.map((b) => b.type)).toEqual(["text", "thinking", "tool_use"]);
     expect(content[1]).toEqual({ type: "thinking", thinking: "reasoning", signature: "sig-abc" });
+  });
+
+  it("keeps an error tool_result text-only and moves its image after it", () => {
+    const messages: Message[] = [
+      { role: "user", content: "shot" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_call", id: "toolu_e", name: "screenshot", args: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool_result",
+            toolCallId: "toolu_e",
+            isError: true,
+            content: [
+              { type: "text", text: "page errored" },
+              { type: "image", mediaType: "image/png", data: "AAAA" },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const { messages: out } = toAnthropicMessages(messages);
+    expect(out.at(-1)?.content).toEqual([
+      {
+        type: "tool_result",
+        tool_use_id: "toolu_e",
+        content: [{ type: "text", text: "page errored" }],
+        is_error: true,
+      },
+      { type: "text", text: "Attachments from tool call toolu_e:" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    ]);
   });
 
   it("keeps empty text before a redacted_thinking (raw) block", () => {
@@ -859,6 +1008,16 @@ describe("OpenAI transform", () => {
 });
 
 describe("toAnthropicThinking", () => {
+  it("sends MiniMax M3.1 Flash adaptive thinking with its effort, never Anthropic's display", () => {
+    for (const level of ["low", "medium", "high", "xhigh", "max"] as const) {
+      expect(toAnthropicThinking(level, MAX_TOKENS, "MiniMax-M3.1-Flash")).toEqual({
+        thinking: { type: "adaptive" },
+        maxTokens: MAX_TOKENS,
+        outputConfig: { effort: level },
+      });
+    }
+  });
+
   // Opus 4.8 is no longer in ggcoder's model picker, but gg-ai is a standalone
   // library and Anthropic still serves that ID — keep the wire format correct.
   it("passes Anthropic adaptive effort levels through for Opus 5.5 / 5 (and legacy 4.8)", () => {
@@ -878,6 +1037,7 @@ describe("toAnthropicThinking", () => {
     "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-opus-5-5",
+    "claude-fable-5-2",
     "claude-fable-5-1",
     "claude-mythos-5",
   ])("asks %s to omit thinking text", (model) => {
@@ -894,7 +1054,9 @@ describe("toAnthropicThinking", () => {
     "claude-haiku-5.5",
     // Fable/Mythos 5.x accept xhigh (platform.claude.com effort docs); it used
     // to be clamped to high.
+    "claude-fable-5-2",
     "claude-fable-5-1",
+    "claude-mythos-5-2",
     "claude-mythos-5-1",
   ])("passes every adaptive effort through for %s", (model) => {
     for (const level of ["low", "medium", "high", "xhigh", "max"] as const) {
@@ -916,8 +1078,13 @@ describe("toAnthropicThinking", () => {
   });
 
   it("treats the Fable and Mythos line as adaptive thinking models with xhigh and max", () => {
-    // Anthropic's effort docs list xhigh and max on Fable 5 / 5.1 and Mythos 5.
-    for (const model of ["claude-fable-5-1", "claude-fable-5", "claude-mythos-5"]) {
+    // Anthropic's effort docs list xhigh and max on Fable 5 / 5.1 / 5.2 and Mythos 5.
+    for (const model of [
+      "claude-fable-5-2",
+      "claude-fable-5-1",
+      "claude-fable-5",
+      "claude-mythos-5",
+    ]) {
       const result = toAnthropicThinking("max", MAX_TOKENS, model);
       expect(result.outputConfig).toEqual({ effort: "max" });
       expect((result.thinking as { type: string }).type).toBe("adaptive");
@@ -946,7 +1113,7 @@ describe("toAnthropicThinking", () => {
 });
 
 describe("toCodexReasoningEffort", () => {
-  it.each(["gpt-6-astra", "gpt-6.1-sol"])("resolves %s Ultra without changing Max", (model) => {
+  it.each(["gpt-6.2-astra", "gpt-6.2-sol"])("resolves %s Ultra without changing Max", (model) => {
     expect(toCodexReasoningEffort("ultra", model)).toBe("xhigh");
     expect(toCodexReasoningEffort("max", model)).toBe("max");
     expect(toCodexReasoningEffort("low", model)).toBe("low");
@@ -961,7 +1128,27 @@ describe("toCodexReasoningEffort", () => {
 describe("toOpenAIReasoningEffort", () => {
   it("clamps client-only max and ultra levels to OpenAI's xhigh effort", () => {
     expect(toOpenAIReasoningEffort("max", "gpt-5.5")).toBe("xhigh");
-    expect(toOpenAIReasoningEffort("ultra", "gpt-6.1-sol")).toBe("xhigh");
+    expect(toOpenAIReasoningEffort("ultra", "gpt-6.2-sol")).toBe("xhigh");
+  });
+});
+
+describe("effortForRequest", () => {
+  it("clamps as before when the endpoint declared no ladder", () => {
+    expect(effortForRequest("max", "deepseek-flash")).toBe("xhigh");
+    expect(effortForRequest("high", "deepseek-flash", [])).toBe("high");
+  });
+
+  it("sends a declared rung unchanged, so max stays max", () => {
+    const ladder = ["low", "high", "xhigh", "max"] as const;
+    expect(effortForRequest("max", "deepseek-flash", ladder)).toBe("max");
+    expect(effortForRequest("xhigh", "deepseek-flash", ladder)).toBe("xhigh");
+    expect(effortForRequest("ultra", "deepseek-flash", ladder)).toBe("max");
+  });
+
+  it("falls to the nearest declared rung for one the endpoint doesn't list", () => {
+    // Plan mode caps at medium; this endpoint has no medium.
+    expect(effortForRequest("medium", "m", ["low", "high", "max"])).toBe("low");
+    expect(effortForRequest("low", "m", ["high", "max"])).toBe("high");
   });
 });
 
@@ -1101,75 +1288,6 @@ describe("toLocalReasoningEffort", () => {
   });
 });
 
-// Regression: a steered tool call left an isError result holding a screenshot,
-// and the API 400'd "tool_result: all content must be type `text` if
-// `is_error` is true" on that request and every later one in the session.
-describe("toAnthropicMessages error tool results are text only", () => {
-  const PNG = "iVBORw0KGgo=";
-  const history = (isError: boolean, loadedTools?: string[]): Message[] => [
-    { role: "user", content: "take a screenshot" },
-    {
-      role: "assistant",
-      content: [{ type: "tool_call", id: "toolu_shot", name: "screenshot", args: {} }],
-    },
-    {
-      role: "tool",
-      content: [
-        {
-          type: "tool_result",
-          toolCallId: "toolu_shot",
-          isError,
-          ...(loadedTools ? { loadedTools } : {}),
-          content: [
-            { type: "text", text: "Interrupted: the user sent a new message.\nPartial output:" },
-            { type: "image", mediaType: "image/png", data: PNG },
-            { type: "text", text: "after" },
-            { type: "video", mediaType: "video/mp4", data: "AAAA" },
-          ],
-        },
-      ],
-    },
-  ];
-  type Wire = { type: string; content?: unknown; is_error?: boolean };
-  const wireBlocks = (result: ReturnType<typeof toAnthropicMessages>): Wire[] =>
-    result.messages.flatMap((m) => (typeof m.content === "string" ? [] : (m.content as Wire[])));
-
-  it("an isError result with an image block is sent as text only", () => {
-    const toolResult = wireBlocks(toAnthropicMessages(history(true))).find(
-      (b) => b.type === "tool_result",
-    );
-    expect(toolResult?.is_error).toBe(true);
-    expect(toolResult?.content).toBe(
-      "Interrupted: the user sent a new message.\nPartial output:\n" +
-        "[image omitted: error result]\nafter\n[image omitted: error result]",
-    );
-    expect(JSON.stringify(toolResult)).not.toContain(PNG);
-  });
-
-  it("a successful result keeps its image block", () => {
-    const toolResult = wireBlocks(toAnthropicMessages(history(false))).find(
-      (b) => b.type === "tool_result",
-    );
-    expect((toolResult?.content as Wire[]).map((b) => b.type)).toEqual([
-      "text",
-      "image",
-      "text",
-      "video",
-    ]);
-  });
-
-  it("the tool_reference branch also sends no image for an error result", () => {
-    const result = toAnthropicMessages(history(true, ["steroids"]), undefined, {
-      toolReferences: new Set(["steroids"]),
-    });
-    const blocks = wireBlocks(result);
-    expect(blocks.map((b) => b.type)).not.toContain("image");
-    expect(blocks.map((b) => b.type)).not.toContain("video");
-    expect(JSON.stringify(blocks)).not.toContain(PNG);
-    expect(JSON.stringify(blocks)).toContain("[image omitted: error result]");
-  });
-});
-
 // Regression (live, 9 Nov 17:00, session eea75b12 line 28): a deferred tool
 // called by name with bad arguments. Its error result is where the tool loads
 // (loadedTools), so it went down the tool_reference branch and was sent as
@@ -1200,8 +1318,11 @@ describe("an error result that loads a deferred tool", () => {
   type Wire = { type: string; content?: unknown; is_error?: boolean; text?: string };
   const send = (messages: Message[]) =>
     toAnthropicMessages(messages, undefined, { toolReferences: new Set(["screenshot"]) });
+  // As sent: the JSON body, where an undefined field is absent.
   const blocksOf = (result: ReturnType<typeof toAnthropicMessages>): Wire[] =>
-    result.messages.flatMap((m) => (typeof m.content === "string" ? [] : (m.content as Wire[])));
+    (JSON.parse(JSON.stringify(result.messages)) as typeof result.messages).flatMap((m) =>
+      typeof m.content === "string" ? [] : (m.content as Wire[]),
+    );
 
   /** The API's rule: an is_error tool_result holds text only. */
   function expectNoNonTextErrorResult(blocks: Wire[]): void {
@@ -1235,7 +1356,7 @@ describe("an error result that loads a deferred tool", () => {
     ]);
   });
 
-  it("an error result with images that loads a tool: text only, images replaced", () => {
+  it("an error result with images that loads a tool: the images trail as user content", () => {
     const blocks = blocksOf(
       send(
         history([
@@ -1245,11 +1366,10 @@ describe("an error result that loads a deferred tool", () => {
       ),
     );
     expectNoNonTextErrorResult(blocks);
-    expect(JSON.stringify(blocks)).not.toContain("iVBORw0KGgo=");
     // The user turn is a plain string, so the blocks start at the tool call.
-    expect(blocks.map((b) => b.type)).toEqual(["tool_use", "tool_result", "text"]);
-    expect(blocks.at(-1)?.text).toBe(
-      "Error result of tool call toolu_01Xq5 (the call failed):\npartial\n[image omitted: error result]",
+    expect(blocks.map((b) => b.type)).toEqual(["tool_use", "tool_result", "text", "image"]);
+    expect(blocks[2]?.text).toBe(
+      "Error result of tool call toolu_01Xq5 (the call failed):\npartial",
     );
   });
 
@@ -1271,7 +1391,6 @@ describe("an error result that loads a deferred tool", () => {
       type: "tool_result",
       tool_use_id: "toolu_01Xq5",
       content: [{ type: "tool_reference", tool_name: "screenshot" }],
-      is_error: false,
     });
     expect(blocks.at(-1)?.text).toBe("Result of tool call toolu_01Xq5:\n1 tool(s) now available");
   });

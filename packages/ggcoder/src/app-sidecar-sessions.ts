@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import {
   CHAT_AGENT_IDS,
+  CHAT_FOLDER_NAME,
   chatAgentSessionsDir,
   sessionsDirForChatAgent,
   type ChatAgentId,
@@ -21,6 +23,18 @@ const FOREIGN_SESSION_LIMIT = 5;
 
 export type SidecarSession = RecentSession & { chatAgent?: ChatAgentId };
 
+/** Chats from before the GG Chat folder were saved against the projects root itself. */
+function chatListingCwds(cwd: string): string[] {
+  return path.basename(cwd) === CHAT_FOLDER_NAME ? [cwd, path.dirname(cwd)] : [cwd];
+}
+
+async function listChatSessions(cwd: string, sessionsDir: string): Promise<RecentSession[]> {
+  const groups = await Promise.all(
+    chatListingCwds(cwd).map((dir) => listRecentSessions(dir, CHAT_SESSION_LIMIT, sessionsDir)),
+  );
+  return groups.flat();
+}
+
 /**
  * List coding or chat sessions using the caps exposed by the gg-app sidecar.
  *
@@ -32,6 +46,8 @@ export async function listSidecarSessions(
   requestedAgent: string | null,
   coderSessionsDir: string,
   homeDir?: string,
+  /** The project's GG-made worktrees: their conversations are listed with it. */
+  worktreeCwds: readonly string[] = [],
 ): Promise<SidecarSession[]> {
   if (requestedAgent === MOTION_SESSIONS_QUERY) {
     return listRecentSessions(cwd, MOTION_SESSION_LIMIT, motionSessionsDir(coderSessionsDir));
@@ -40,22 +56,18 @@ export async function listSidecarSessions(
     // Chat agents have their own private stores; only the coding list (no
     // requested agent) shares a cwd with Claude Code and Codex.
     if (requestedAgent) {
-      return listRecentSessions(
+      const sessions = await listChatSessions(
         cwd,
-        CHAT_SESSION_LIMIT,
         sessionsDirForChatAgent(coderSessionsDir, requestedAgent),
       );
+      return sessions.slice(0, CHAT_SESSION_LIMIT);
     }
-    return listCodingSessions(cwd, coderSessionsDir, homeDir);
+    return listCodingSessions(cwd, coderSessionsDir, homeDir, worktreeCwds);
   }
 
   const groups = await Promise.all(
     CHAT_AGENT_IDS.map(async (agentId) => {
-      const sessions = await listRecentSessions(
-        cwd,
-        CHAT_SESSION_LIMIT,
-        chatAgentSessionsDir(coderSessionsDir, agentId),
-      );
+      const sessions = await listChatSessions(cwd, chatAgentSessionsDir(coderSessionsDir, agentId));
       return sessions.map((session) => ({ ...session, chatAgent: agentId }));
     }),
   );
@@ -89,9 +101,10 @@ async function listCodingSessions(
   cwd: string,
   coderSessionsDir: string,
   homeDir?: string,
+  worktreeCwds: readonly string[] = [],
 ): Promise<SidecarSession[]> {
   const [native, foreign] = await Promise.all([
-    listRecentSessions(cwd, CODING_SESSION_LIMIT, coderSessionsDir),
+    listRecentSessions(cwd, CODING_SESSION_LIMIT, coderSessionsDir, worktreeCwds),
     listForeignSessions(cwd, FOREIGN_SESSION_LIMIT, homeDir).catch(() => []),
   ]);
   // Native first: a session already resumable here beats one that needs an

@@ -139,6 +139,31 @@ describe("streamOpenAI request shaping", () => {
     }
   });
 
+  it("snaps GLM effort to declared rungs and never disables GLM-5.3's thinking", async () => {
+    const send = async (thinking: "medium" | undefined) => {
+      createMock.mockResolvedValueOnce(createStreamingResult(""));
+      const result = streamOpenAI({
+        provider: "glm",
+        model: "glm-5.3",
+        messages: [{ role: "user", content: "hi" }],
+        apiKey: "token",
+        thinking,
+        thinkingLevels: ["low", "high", "max"],
+      });
+      for await (const _event of result) {
+        /* consume */
+      }
+      return createMock.mock.lastCall?.[0] as Record<string, unknown>;
+    };
+    expect(await send("medium")).toMatchObject({
+      thinking: { type: "enabled" },
+      reasoning_effort: "low",
+    });
+    const off = await send(undefined);
+    expect(off).not.toHaveProperty("thinking");
+    expect(off).not.toHaveProperty("reasoning_effort");
+  });
+
   it("merges providerOptions into the chat body without overriding gg-ai fields", async () => {
     createMock.mockResolvedValueOnce(createStreamingResult(""));
     const result = streamOpenAI({
@@ -165,6 +190,24 @@ describe("streamOpenAI request shaping", () => {
     expect(params.messages).toEqual([{ role: "user", content: "hi" }]);
     expect(params.stream).toBe(true);
     expect(params.max_completion_tokens).toBe(500);
+  });
+
+  it("sends an endpoint-declared max effort unchanged instead of clamping it to xhigh", async () => {
+    createMock.mockResolvedValueOnce(createStreamingResult(""));
+    const result = streamOpenAI({
+      provider: "openrouter",
+      model: "deepseek-flash",
+      messages: [{ role: "user", content: "hi" }],
+      apiKey: "t" + "est",
+      thinking: "max",
+      thinkingLevels: ["low", "high", "xhigh", "max"],
+    });
+    for await (const _event of result) {
+      /* consume */
+    }
+
+    const params = createMock.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(params).toMatchObject({ reasoning_effort: "max" });
   });
 
   it("uses max reasoning_effort for Kimi K3 and omits K2.x/fixed sampling params", async () => {

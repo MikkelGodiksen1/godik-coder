@@ -45,11 +45,11 @@ export const AUTOPILOT_VERIFY_PROMPT =
  *  self-verify and only surface genuine user-level decisions. NEVER prepended to
  *  human-typed prompts — the sidecar applies it only at the autopilot cycle's
  *  injection sites. */
-function autopilotPreamble(mentor: string, coder: string): string {
+function autopilotPreamble(mentor: string, coder: string, verifyUi: string): string {
   return (
     `[Autopilot] This turn was triggered by ${mentor}, ${coder}'s automated reviewer — ` +
     "not by a human, and no human is watching it land. So:\n" +
-    "- Prove your work before finishing: run the tests/build or screenshot the UI. " +
+    `- Prove your work before finishing: run the tests/build or ${verifyUi}. ` +
     'Don\'t end on "should work" — nobody is here to catch a mistake, so verify it ' +
     "yourself.\n" +
     "- Don't stop to ask permission for work that's already implied by the original " +
@@ -61,13 +61,19 @@ function autopilotPreamble(mentor: string, coder: string): string {
   );
 }
 
-export const AUTOPILOT_INJECTION_PREAMBLE = autopilotPreamble(MENTOR_NAME, CODER_NAME);
+const VERIFY_UI = "check the UI with the browser tool";
+/** The wording before upstream moved UI checks to the browser tool. */
+const VERIFY_UI_BEFORE_BROWSER = "screenshot the UI";
 
-/** Every preamble a stored session may start with: ours, then upstream's wording,
- *  which sessions written before the GODIK rebrand still carry. */
+export const AUTOPILOT_INJECTION_PREAMBLE = autopilotPreamble(MENTOR_NAME, CODER_NAME, VERIFY_UI);
+
+/** Every preamble a stored session may start with: ours, then upstream's wording
+ *  (sessions written before the GODIK rebrand), each also in its older wording. */
 export const AUTOPILOT_INJECTION_PREAMBLES: readonly string[] = [
   AUTOPILOT_INJECTION_PREAMBLE,
-  autopilotPreamble("Ken", "GG Coder"),
+  autopilotPreamble("Ken", "GG Coder", VERIFY_UI),
+  autopilotPreamble(MENTOR_NAME, CODER_NAME, VERIFY_UI_BEFORE_BROWSER),
+  autopilotPreamble("Ken", "GG Coder", VERIFY_UI_BEFORE_BROWSER),
 ];
 
 /** The preamble `text` starts with, if any. */

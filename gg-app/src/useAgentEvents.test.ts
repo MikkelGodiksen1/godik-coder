@@ -19,6 +19,7 @@ import { listModels } from "./agent";
 import { playSound } from "./sounds";
 import { useAgentEvents, type AgentEventsDeps } from "./useAgentEvents";
 import { createLiveTextStore } from "./live-text";
+import * as planSteps from "./plan-steps";
 import type { Item } from "./App";
 import type { AgentState, SidecarEvent } from "./agent";
 import type { LiveToolEntry } from "./LiveToolPanel";
@@ -140,6 +141,26 @@ function setup(
 }
 
 describe("useAgentEvents", () => {
+  it("shows a live preview message as a user bubble with the picked element", () => {
+    const { hook, getItems } = setup();
+    act(() =>
+      hook.result.current.handleEvent(
+        ev("live_preview_prompt", {
+          text: "Change to Spanish Latte",
+          element: "<h2> Iced latte",
+          queued: false,
+        }),
+      ),
+    );
+    expect(getItems()).toEqual([
+      expect.objectContaining({
+        kind: "user",
+        text: "Change to Spanish Latte",
+        attachments: [{ kind: "file", name: "<h2> Iced latte" }],
+      }),
+    ]);
+  });
+
   it("updates task activity before an autopilot delegate consumes its event", () => {
     const { hook, deps } = setup(
       () => false,
@@ -617,46 +638,6 @@ describe("useAgentEvents", () => {
     expect(deps.setDoneStatus).toHaveBeenLastCalledWith(null);
   });
 
-  describe("cold-cache notice status", () => {
-    const expired = {
-      sessionId: "old",
-      provider: "anthropic",
-      ttlMs: 300_000,
-      confidence: "documented",
-      ttlSource: "test",
-      lastRequestAt: 1,
-      expiresAt: 300_001,
-      expired: true,
-      reason: "idle",
-      prefixTokens: 358_000,
-      minTokens: 40_000,
-      notable: true,
-      estimatedExtraCostUsd: null,
-    } as unknown as NonNullable<AgentState["cacheExpiry"]>;
-
-    it("clears the previous chat's status when a fresh session starts", () => {
-      const { hook, getState } = setup(() => false, { cacheExpiry: expired });
-
-      act(() => hook.result.current.handleEvent(ev("session_reset")));
-
-      expect(getState()?.cacheExpiry).toBeNull();
-    });
-
-    it("applies live cache_expiry pushes, including null", () => {
-      const { hook, getState } = setup();
-
-      act(() =>
-        hook.result.current.handleEvent({ type: "cache_expiry", data: expired } as SidecarEvent),
-      );
-      expect(getState()?.cacheExpiry).toEqual(expired);
-
-      act(() =>
-        hook.result.current.handleEvent({ type: "cache_expiry", data: null } as SidecarEvent),
-      );
-      expect(getState()?.cacheExpiry).toBeNull();
-    });
-  });
-
   it("refreshes branch and uncommitted-file count from workspace extras", () => {
     const { hook, getState } = setup();
 
@@ -711,6 +692,31 @@ describe("useAgentEvents", () => {
     items = getItems();
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "assistant", text: "Hello world" });
+  });
+
+  it("gives each model turn's text its own bubble, but keeps an auto-continued reply in one", () => {
+    const { hook, getItems } = setup();
+    act(() => {
+      hook.result.current.handleEvent(ev("text_delta", { text: "those skills." }));
+      hook.result.current.handleEvent(ev("turn_end", { usage: { outputTokens: 5 } }));
+      // A mid-run message (e.g. a status update) starts another turn in the same run.
+      hook.result.current.handleEvent(ev("text_delta", { text: "**Dev isn't stuck.**" }));
+      hook.result.current.endStreamingText();
+    });
+    expect(getItems()).toMatchObject([
+      { kind: "assistant", text: "those skills." },
+      { kind: "assistant", text: "**Dev isn't stuck.**" },
+    ]);
+
+    act(() => {
+      hook.result.current.handleEvent(ev("text_delta", { text: "Cut off mid" }));
+      hook.result.current.handleEvent(ev("turn_end", { usage: { outputTokens: 5 } }));
+      hook.result.current.handleEvent(ev("truncated", { reason: "max_tokens", continued: true }));
+      hook.result.current.handleEvent(ev("text_delta", { text: "-sentence." }));
+      hook.result.current.endStreamingText();
+    });
+    expect(getItems()[2]).toMatchObject({ kind: "assistant", text: "Cut off mid-sentence." });
+    expect(getItems()).toHaveLength(3);
   });
 
   it("grows a streaming reply in the live-text store, not the transcript, until it ends", () => {
@@ -1093,12 +1099,45 @@ describe("useAgentEvents", () => {
       );
       hook.result.current.handleEvent(ev("tool_call_end", { toolCallId: "r1", isError: false }));
     });
-    expect(getItems().filter((it) => it.kind === "generating_image")).toHaveLength(1);
+    const placeholders = getItems().filter((it) => it.kind === "generating_image");
+    expect(placeholders).toHaveLength(1);
+    expect(placeholders[0]).toMatchObject({ prompt: "a cat", gif: false });
 
     act(() => {
       hook.result.current.handleEvent(ev("tool_call_end", { toolCallId: "g1", isError: false }));
     });
     expect(getItems().filter((it) => it.kind === "generating_image")).toHaveLength(0);
+  });
+
+  it("shows a generated GIF as an animated image in the transcript", () => {
+    const { hook, getItems } = setup();
+    act(() => {
+      hook.result.current.handleEvent(
+        ev("tool_call_start", {
+          toolCallId: "g1",
+          name: "generate_image",
+          args: { prompt: "x", gif: {} },
+        }),
+      );
+    });
+    expect(getItems().find((it) => it.kind === "generating_image")).toMatchObject({ gif: true });
+    act(() => {
+      hook.result.current.handleEvent(
+        ev("tool_call_end", {
+          toolCallId: "g1",
+          isError: false,
+          details: {
+            imagePreviews: [
+              { base64: "R0lGODlhAQ", mediaType: "image/gif", path: "/p/.gg/generated/a.gif" },
+            ],
+          },
+        }),
+      );
+    });
+    const images = getItems().find((it) => it.kind === "images");
+    expect(images).toMatchObject({
+      images: [{ src: "data:image/gif;base64,R0lGODlhAQ", path: "/p/.gg/generated/a.gif" }],
+    });
   });
 
   it("turn_end accumulates output tokens across turns", () => {
@@ -1225,6 +1264,42 @@ describe("useAgentEvents", () => {
     // The approved marker lands in the transcript (rendered as a Ken bubble).
     const marker = getItems().find((i) => i.kind === "autopilot");
     expect(marker).toMatchObject({ kind: "autopilot", phase: "plan_approved" });
+  });
+
+  it("counts steps the model skipped marking before a later [DONE:n]", () => {
+    const { hook, deps } = setup();
+    deps.planTotalRef.current = 15;
+    act(() => {
+      hook.result.current.handleEvent(ev("text_delta", { text: "[DONE:2] Step 3 now. " }));
+      hook.result.current.handleEvent(ev("text_delta", { text: "Step 7 done. [DONE:7]" }));
+    });
+    expect([...deps.planDoneRef.current].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("skips the plan-marker scan while no plan is being tracked", () => {
+    const scan = vi.spyOn(planSteps, "findCompletedSteps");
+    const { hook, deps } = setup();
+    try {
+      act(() => {
+        hook.result.current.handleEvent(ev("text_delta", { text: "Step 1 done. [DONE:1]" }));
+      });
+      // The scan reads everything the run has written so far; with no plan
+      // total there is no step to mark, so it must not run at all.
+      expect(scan).not.toHaveBeenCalled();
+      expect(deps.planDoneRef.current.size).toBe(0);
+
+      // A plan can be accepted mid-run: from then on the scan resumes over the
+      // whole run text, markers from before it included.
+      deps.planTotalRef.current = 3;
+      act(() => {
+        hook.result.current.handleEvent(ev("text_delta", { text: " On to step 2." }));
+      });
+      expect(scan).toHaveBeenCalledOnce();
+      expect(scan).toHaveBeenCalledWith("Step 1 done. [DONE:1] On to step 2.");
+      expect([...deps.planDoneRef.current]).toEqual([1]);
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   it("uses sidecar plan progress as the authoritative live-file snapshot", () => {
@@ -1394,6 +1469,82 @@ describe("useAgentEvents", () => {
     expect(groups[1]?.kind === "subagent_group" ? groups[1].agents : []).toMatchObject([
       { toolCallId: "new-agent", status: "starting" },
     ]);
+  });
+
+  describe("tool_call_update", () => {
+    function openSubagentGroup() {
+      const opened = setup();
+      act(() =>
+        opened.hook.result.current.handleEvent(
+          ev("tool_call_start", {
+            toolCallId: "agent-1",
+            name: "subagent",
+            args: { agent: "owl" },
+          }),
+        ),
+      );
+      return opened;
+    }
+
+    const update = (hook: ReturnType<typeof setup>["hook"], payload: unknown): void => {
+      act(() =>
+        hook.result.current.handleEvent(
+          ev("tool_call_update", { toolCallId: "agent-1", update: payload }),
+        ),
+      );
+    };
+
+    const owl = (items: Item[]) => {
+      const group = items.find((item) => item.kind === "subagent_group");
+      return group?.kind === "subagent_group" ? group.agents[0] : undefined;
+    };
+
+    it("leaves the transcript as it is for progress from a tool outside the group", () => {
+      const { hook, getItems } = openSubagentGroup();
+      const before = getItems();
+      // A shell command reports every stdout chunk this way, and the last
+      // sub-agent group stays the active one for the rest of the run.
+      act(() =>
+        hook.result.current.handleEvent(
+          ev("tool_call_update", {
+            toolCallId: "bash-7",
+            update: { type: "bash_progress", output: "built in 3s\n", totalBytes: 14 },
+          }),
+        ),
+      );
+      expect(getItems()).toBe(before);
+    });
+
+    it("ignores a repeated update that changes nothing", () => {
+      const { hook, getItems } = openSubagentGroup();
+      const progress = {
+        toolUseCount: 2,
+        currentActivity: "reading auth.ts",
+        tokenUsage: { input: 10, output: 3 },
+      };
+      update(hook, progress);
+      expect(owl(getItems())).toMatchObject({
+        toolUseCount: 2,
+        activities: ["reading auth.ts"],
+        tokenUsage: { input: 10, output: 3 },
+      });
+      const applied = getItems();
+      update(hook, progress);
+      expect(getItems()).toBe(applied);
+    });
+
+    it("applies what is new in an update and keeps the rest of the row", () => {
+      const { hook, getItems } = openSubagentGroup();
+      update(hook, { toolUseCount: 1, currentActivity: "listing files" });
+      update(hook, { toolUseCount: 2, currentActivity: "listing files" });
+      update(hook, { toolUseCount: 3, currentActivity: "reading auth.ts" });
+      // No activity in this one: the feed stays as it was.
+      update(hook, { toolUseCount: 4 });
+      expect(owl(getItems())).toMatchObject({
+        toolUseCount: 4,
+        activities: ["listing files", "reading auth.ts"],
+      });
+    });
   });
 });
 
@@ -1735,6 +1886,30 @@ describe("models_change", () => {
         hook.result.current.handleEvent(ev("ask_user_answered", { answers: { flag: "Yes" } }));
       });
       expect(getItems()).toBe(before);
+    });
+
+    it("shows Ken's answer and Ken leaving a card to the user", () => {
+      const { hook, getItems } = setup();
+      act(() => {
+        hook.result.current.handleEvent(ev("ask_user", { id: "ask-1", questions: [question] }));
+        hook.result.current.handleEvent(ev("ask_user", { id: "ask-2", questions: [question] }));
+        hook.result.current.handleEvent(
+          ev("ask_user_answered", { id: "ask-1", answers: { flag: "Yes" }, by: "ken" }),
+        );
+        hook.result.current.handleEvent(ev("ask_user_left", { id: "ask-2", reason: "Your call." }));
+      });
+      expect(getItems()).toEqual([
+        expect.objectContaining({
+          prompt: expect.objectContaining({ id: "ask-2" }),
+          kenLeft: "Your call.",
+        }),
+        expect.objectContaining({
+          prompt: expect.objectContaining({ id: "ask-1" }),
+          answers: { flag: "Yes" },
+          sent: true,
+          answeredBy: "ken",
+        }),
+      ]);
     });
   });
 });

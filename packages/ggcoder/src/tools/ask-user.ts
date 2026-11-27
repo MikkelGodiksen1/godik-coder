@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { AgentTool } from "@kenkaiiii/gg-agent";
 import {
   ASK_USER_TIMEOUT_MS,
-  formatAskResult,
+  askResultContent,
   type AskQuestion,
   type AskUserRequest,
   type AskUserResult,
@@ -84,8 +84,10 @@ export function createAskUserTool(ask: AskUserHandler): AgentTool<typeof AskUser
   return {
     name: "ask_user",
     description:
-      "Ask the user with clickable options instead of a prose question. Not for facts you can " +
-      "look up. Plain words; each option a complete outcome (never 'Something else').",
+      "Ask the user with clickable options instead of a prose question, only when work they asked for is " +
+      "blocked on a decision only they can make; never while they are asking or discussing. Never instead of an answer: " +
+      "if they asked something, answer it in full first, so they know enough to choose. Not for facts " +
+      "you can look up. Plain words; each option a complete outcome (never 'Something else').",
     parameters: AskUserParams,
     // The turn is blocked on a human; nothing else in the batch may run first.
     executionMode: "sequential",
@@ -114,7 +116,8 @@ export function createAskUserTool(ask: AskUserHandler): AgentTool<typeof AskUser
         );
       }
       const normalized = questions.map(normalize);
-      return formatAskResult(normalized, await ask({ questions: normalized }));
+      const content = askResultContent(normalized, await ask({ questions: normalized }));
+      return typeof content === "string" ? content : { content };
     },
   };
 }

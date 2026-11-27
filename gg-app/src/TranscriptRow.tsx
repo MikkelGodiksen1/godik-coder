@@ -1,6 +1,6 @@
-import { CODER_NAME } from "./brand";
+import { CODER_NAME, MENTOR_NAME } from "./brand";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import { AtIcon } from "@phosphor-icons/react";
+import { AtIcon, FileTextIcon, FilmStripIcon, XIcon } from "@phosphor-icons/react";
 import { RuleSuggestionCard, type RuleSuggestionAction } from "./RuleSuggestionCard";
 import { theme } from "./theme";
 import { ChatErrorNotice } from "./ChatErrorNotice";
@@ -12,6 +12,7 @@ import { HookNotice } from "./HookNotice";
 import { SubAgentFeed } from "./SubAgentFeed";
 import { CompactionNotice } from "./CompactionNotice";
 import { PlanModeLogo } from "./PlanModeLogo";
+import { KenFace } from "./KenFace";
 import { PlanDecisionNotice } from "./PlanDecisionNotice";
 import { SecurityNotice } from "./SecurityNotice";
 import { AskBand } from "./AskBand";
@@ -19,8 +20,10 @@ import { ShellBlock } from "./ShellBlock";
 import type { ShellActions } from "./useShellRuns";
 import { Markdown } from "./Markdown";
 import { MentorOrderRow } from "./MentorOrderRow";
-import { Skeleton } from "./Skeleton";
+import { ImageGenCard } from "./image-gen/ImageGenCard";
+import { ImageCard } from "./ImageCard";
 import { segmentDoneMarkers, hasDoneMarker } from "./plan-steps";
+import { PLAN_STEP_TICK } from "./plan-step-tick";
 import { hidePartialKenLine, stripKenLine } from "./goal-ken-talk";
 import { EnhancedSegments } from "./PromptEnhancement";
 import { basename } from "./tool-format";
@@ -89,9 +92,7 @@ function AssistantReply({
       {segments.map((seg, i) =>
         seg.kind === "done" ? (
           <div key={i} className={`plan-step-done${i >= mountedSegments ? " dissolve-in" : ""}`}>
-            <span className="plan-step-check" aria-hidden="true">
-              {"\u2713"}
-            </span>
+            <img className="plan-step-check" src={PLAN_STEP_TICK} alt="" draggable={false} />
             <span className="plan-step-label">{`Step ${seg.stepNum} completed`}</span>
           </div>
         ) : (
@@ -106,9 +107,18 @@ function AssistantReply({
   );
 }
 
+/** Ken's face and name on their own row above his reply (the face talks while he types). */
+function KenByline({ talking = false }: { talking?: boolean }): React.ReactElement {
+  return (
+    <div className="ken-byline">
+      <KenFace mood="chat" talking={talking} />
+      <span className="ken-byline-name">{MENTOR_NAME}</span>
+    </div>
+  );
+}
+
 /**
- * Ken Kai's reply: led by his little pixel face (it talks while the reply
- * streams in) instead of the dot, framed by a teal rule. No badge, no byline.
+ * Ken Kai's reply: his byline (face and name) on its own row above the text.
  * The Markdown component special-cases ```prompt fences into a "Send to GG
  * Coder" button. Streams through the live-text store like `AssistantReply`.
  */
@@ -126,6 +136,7 @@ function KenReply({
   const { text, streaming } = useLiveText(id, stored);
   return (
     <div className="assistant-msg ken-msg" data-talking={talking || undefined}>
+      <KenByline talking={talking} />
       <div className="assistant-text">
         <StreamingMarkdown text={text} streaming={streaming} onGrow={onGrow} />
       </div>
@@ -149,6 +160,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   errorActive = false,
   errorModelPicker,
   onContentGrow,
+  queueId,
+  onCancelQueued,
   onAskAnswer,
   onAskType,
   onRuleSuggestion,
@@ -164,6 +177,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   errorActive?: boolean;
   errorModelPicker?: React.ReactNode;
   onContentGrow?: () => void;
+  queueId?: string;
+  onCancelQueued?: (id: string) => void;
   onAskAnswer?: (
     itemId: number,
     promptId: string,
@@ -194,6 +209,8 @@ export const TranscriptRow = memo(function TranscriptRow({
       errorActive={errorActive}
       errorModelPicker={errorModelPicker}
       onContentGrow={onContentGrow}
+      queueId={queueId}
+      onCancelQueued={onCancelQueued}
       onAskAnswer={onAskAnswer}
       onAskType={onAskType}
       onRuleSuggestion={onRuleSuggestion}
@@ -215,6 +232,8 @@ function TranscriptRowBody({
   errorActive = false,
   errorModelPicker,
   onContentGrow,
+  queueId,
+  onCancelQueued,
   onAskAnswer,
   onAskType,
   onRuleSuggestion,
@@ -226,6 +245,9 @@ function TranscriptRowBody({
   errorActive?: boolean;
   errorModelPicker?: React.ReactNode;
   onContentGrow?: () => void;
+  /** The sidecar queue entry this queued bubble is, while it can still be cancelled. */
+  queueId?: string;
+  onCancelQueued?: (id: string) => void;
   /** Record answers for an `ask_user` band (App settles the tool call). */
   onAskAnswer?: (
     itemId: number,
@@ -275,14 +297,27 @@ function TranscriptRowBody({
             item.promoted ? " promoted" : ""
           }${item.ken ? " user-ken" : ""}`}
         >
-          {/* Kept mounted through the promotion beat so it can collapse
-              smoothly; unmounting it outright shrinks the bubble in a single
-              frame and shunts the whole transcript. Hidden from screen readers
-              as soon as the message stops actually being queued, since the
-              remaining frames are decoration. */}
+          {/* Kept mounted through the promotion beat so it can fade out. Hidden
+              from screen readers as soon as the message stops actually being
+              queued, since the remaining frames are decoration. */}
           {(item.queued || item.promoted) && (
-            <span className="queued-pill" aria-hidden={item.promoted}>
-              queued
+            <span
+              className="queued-tag"
+              aria-hidden={item.promoted}
+              title="Sends at the agent's next turn"
+            >
+              <span className="queued-pill">queued</span>
+              {item.queued && queueId !== undefined && onCancelQueued && (
+                <button
+                  type="button"
+                  className="queued-cancel"
+                  title="Cancel this queued message"
+                  aria-label="Cancel queued message"
+                  onClick={() => onCancelQueued(queueId)}
+                >
+                  <XIcon size={12} weight="bold" aria-hidden="true" />
+                </button>
+              )}
             </span>
           )}
           {item.images && item.images.length > 0 && (
@@ -306,9 +341,20 @@ function TranscriptRowBody({
           ) : (
             item.text
           )}
-          {item.files && item.files.length > 0 && (
+          {((item.attachments && item.attachments.length > 0) ||
+            (item.files && item.files.length > 0)) && (
             <div className="user-files-row">
-              {item.files.map((p) => (
+              {item.attachments?.map((a, i) => (
+                <span key={`attachment-${i}`} className="user-file-chip" title={a.name}>
+                  {a.kind === "video" ? (
+                    <FilmStripIcon size={11} aria-hidden style={{ color: theme.textMuted }} />
+                  ) : (
+                    <FileTextIcon size={11} aria-hidden style={{ color: theme.textMuted }} />
+                  )}
+                  <span>{a.name}</span>
+                </span>
+              ))}
+              {item.files?.map((p) => (
                 <span key={p} className="user-file-chip" title={p}>
                   <AtIcon size={11} style={{ color: theme.accent }} />
                   <span style={{ color: theme.code }}>{p}</span>
@@ -354,6 +400,7 @@ function TranscriptRowBody({
       };
       return (
         <div className="assistant-msg ken-msg">
+          <KenByline />
           <div className="assistant-text">
             <Markdown>{copy[item.phase]}</Markdown>
           </div>
@@ -387,35 +434,18 @@ function TranscriptRowBody({
       return (
         <div className="img-grid">
           {item.images.map((img, i) => {
-            const openImage = (): void => {
-              if (img.path) void openProjectPath(img.path);
-            };
+            const path = img.path;
             return (
-              <figure
-                key={img.path ?? i}
-                className={`img-card${img.path ? " img-card-clickable" : ""}`}
-                role={img.path ? "button" : undefined}
-                tabIndex={img.path ? 0 : undefined}
-                title={img.path ? `Open ${img.path}` : undefined}
-                onClick={openImage}
-                onKeyDown={(e) => {
-                  if (!img.path || (e.key !== "Enter" && e.key !== " ")) return;
-                  e.preventDefault();
-                  openImage();
-                }}
-              >
-                <img
-                  className="img-thumb"
-                  src={img.src}
-                  alt={img.path ?? "image"}
-                  onLoad={onContentGrow}
-                />
-                {img.path && (
-                  <figcaption className="img-cap" title={img.path}>
-                    {basename(img.path)}
-                  </figcaption>
-                )}
-              </figure>
+              <ImageCard
+                key={path ?? i}
+                src={img.src}
+                alt={path ?? "image"}
+                path={path}
+                caption={path ? basename(path) : undefined}
+                title={path ? `Open ${path}` : undefined}
+                onOpen={path ? () => void openProjectPath(path) : undefined}
+                onLoad={onContentGrow}
+              />
             );
           })}
         </div>
@@ -423,12 +453,7 @@ function TranscriptRowBody({
     case "generating_image":
       return (
         <div className="img-grid">
-          <div className="img-gen-placeholder">
-            <Skeleton width={200} height={200} radius={12} />
-            <span className="img-gen-label">
-              {item.prompt.length > 60 ? item.prompt.slice(0, 57) + "\u2026" : item.prompt}
-            </span>
-          </div>
+          <ImageGenCard prompt={item.prompt} gif={item.gif} startedAt={item.startedAt} />
         </div>
       );
     case "plan":
@@ -444,6 +469,8 @@ function TranscriptRowBody({
           answeredLive={item.answeredLive}
           cancelled={item.cancelled}
           deferred={item.deferred}
+          answeredBy={item.answeredBy}
+          kenLeft={item.kenLeft}
           onAnswer={(delta) => onAskAnswer?.(item.id, item.prompt.id, delta)}
           onTypeInstead={(questionId, seed) =>
             onAskType?.(item.id, item.prompt.id, questionId, seed)

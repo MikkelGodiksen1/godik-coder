@@ -3,7 +3,13 @@ import { spawn, execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { autoBackgroundedId, createBashTool, renderBashOutput } from "./bash.js";
+import {
+  autoBackgroundedId,
+  BASH_INLINE_MAX_BYTES,
+  createBashTool,
+  renderBashOutput,
+  REVIEW_SKIPPED_NOTE,
+} from "./bash.js";
 import { clearPackageThreatCache } from "../core/package-threats.js";
 import { getToolOutputRoot } from "./overflow.js";
 import { ProcessManager } from "../core/process-manager.js";
@@ -140,20 +146,18 @@ describe("foreground verification review", () => {
   });
 
   it.each([
-    { command: "npm test; git diff" },
-    { command: "npm test && git diff --check" },
+    { command: "echo edited > note.txt && npm test" },
     { command: "echo not-a-check" },
-    { command: "npm test", persist: true },
-    { command: "npm test", run_in_background: true },
-  ])("rejects unsupported review execution before spawning: %j", async (args) => {
-    const spawnSpy = vi.spyOn(localOperations, "spawn");
-    try {
-      const tool = createBashTool(tmpHome, new ProcessManager());
-      const result = await tool.execute({ ...args, review: true }, context());
-      expect(result).toContain("Nothing was run");
-      expect(spawnSpy).not.toHaveBeenCalled();
-    } finally {
-      spawnSpy.mockRestore();
+    { command: "echo bg", run_in_background: true },
+  ])("runs a command that cannot carry a review and skips only the review: %j", async (args) => {
+    const tool = createBashTool(tmpHome, new ProcessManager());
+    const result = await tool.execute({ ...args, review: true }, context());
+    // The edits used to be thrown away here, and the model re-sent them unreviewed.
+    expect(result).toContain(REVIEW_SKIPPED_NOTE);
+    expect(result).not.toContain("Independent read-only review");
+    expect(result).not.toContain("Nothing was run");
+    if (args.command.startsWith("echo edited")) {
+      expect(await fs.readFile(path.join(tmpHome, "note.txt"), "utf8")).toBe("edited\n");
     }
   });
 
@@ -201,6 +205,26 @@ describe("renderBashOutput", () => {
     expect(rendered).toContain("read it with offset/limit if needed");
     expect(await fs.readFile(saved[0], "utf-8")).toBe(raw);
     expect(rendered.length).toBeLessThan(raw.length);
+  });
+
+  // Regression: at a 50KB limit, `cat lib/utils.js` (36KB) came back whole and
+  // stayed in every later request; Claude Code offloads past 30,000 (agent-race,
+  // 2026-11-04).
+  it("offloads output over Claude Code's 30,000 inline limit and keeps output under it", async () => {
+    const line = (i: number) => `export function helper${i}(value) { return value + ${i}; }`;
+    const big = Array.from({ length: 700 }, (_, i) => line(i)).join("\n");
+    expect(Buffer.byteLength(big, "utf-8")).toBeGreaterThan(BASH_INLINE_MAX_BYTES);
+    expect(Buffer.byteLength(big, "utf-8")).toBeLessThan(50 * 1024);
+
+    const rendered = await renderBashOutput(big);
+    const saved = await listSavedOutputs();
+    expect(saved).toHaveLength(1);
+    expect(rendered).toContain(`Full output saved to ${saved[0]}`);
+    expect(rendered.length).toBeLessThan(big.length / 4);
+
+    const small = Array.from({ length: 400 }, (_, i) => line(i)).join("\n");
+    expect(Buffer.byteLength(small, "utf-8")).toBeLessThan(BASH_INLINE_MAX_BYTES);
+    expect(await renderBashOutput(small)).toBe(small);
   });
 
   it("does not create a pointer file for small output", async () => {

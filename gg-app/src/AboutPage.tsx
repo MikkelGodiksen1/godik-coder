@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { CSSProperties } from "react";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react";
 import { getVersion } from "@tauri-apps/api/app";
-import { openWhatsNewWindow } from "./agent";
+import { openUrl, openWhatsNewWindow } from "./agent";
 import { Badge } from "./Badge";
 import { CHANGELOG } from "./changelog-brand";
 import { drawKenPortrait } from "./goal-ken-portrait";
@@ -20,8 +20,8 @@ import {
   type ShipLevel,
   type ShipLog,
 } from "./about-ship-log";
-import { aboutLines, GG_CODER_STARTED, type KenSay } from "./about-content";
-import { CODER_NAME, MENTOR_NAME } from "./brand";
+import { aboutLines, GG_CODER_STARTED, SOURCE_URL, type KenSay } from "./about-content";
+import { APP_NAME, CODER_NAME, MENTOR_NAME } from "./brand";
 import "./AboutPage.css";
 
 /**
@@ -76,6 +76,19 @@ export function AboutPage(): React.ReactElement {
       <ShipLogCard log={log} version={version} />
       {/* Credit the pixel fonts (Alagard asks for it; m5x7 is CC0, credited anyway). */}
       <p className="about-credits">Pixel fonts: m5x7 by Daniel Linssen, Alagard by Hewett Tsoi.</p>
+      {/* AGPL-3.0 "Appropriate Legal Notices": license, no warranty, where the source is. */}
+      <p className="about-credits">
+        {APP_NAME} is free software under the GNU AGPL-3.0, with no warranty.{" "}
+        <a
+          href={SOURCE_URL}
+          onClick={(e) => {
+            e.preventDefault();
+            void openUrl(SOURCE_URL);
+          }}
+        >
+          Source code
+        </a>
+      </p>
     </div>
   );
 }

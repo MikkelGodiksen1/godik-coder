@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react";
+import type { Dispatch, MutableRefObject, ReactNode, RefObject, SetStateAction } from "react";
 import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "@phosphor-icons/react";
 import { ShellCommandMenu } from "./ShellCommandMenu";
 import { CODER_NAME, MENTOR_NAME } from "./brand";
@@ -7,32 +7,26 @@ import {
   cancelKen,
   openImageDataUrl,
   prewarmCache,
-  sendPrompt,
-  type AgentState,
   type FileHit,
-  type PromptSegment,
-  type QueuedMessage,
   type SlashCommand,
   type WorkspaceMode,
 } from "./agent";
 import { AttachmentBar } from "./AttachmentBar";
 import type { PendingAttachment } from "./attachments";
-import { CacheExpiryNotice } from "./CacheExpiryNotice";
 import { EnhanceDissolve } from "./EnhanceDissolve";
 import { FileMentionMenu } from "./FileMentionMenu";
 import { FloatingSurface } from "./FloatingSurface";
-import { QueuedBar } from "./QueuedBar";
+import { type DraftEnhancement, followDraftEdit } from "./PromptEnhancement";
 import { ReferencedFiles } from "./ReferencedFiles";
 import { ScheduleHint } from "./ScheduleHint";
 import { ShimmerText } from "./ShimmerText";
 import { SlashMenu } from "./SlashMenu";
 import { theme } from "./theme";
-import { toast } from "./toast";
 import { WorkingBeam } from "./WorkingBeam";
+import { sendKeyAction } from "./send-key";
 
 export interface ComposerProps {
   workspaceMode: WorkspaceMode;
-  state: AgentState | null;
   composerRef: RefObject<HTMLDivElement | null>;
   isFileDragOver: boolean;
   scheduleInvalid: boolean;
@@ -67,14 +61,12 @@ export interface ComposerProps {
   fileInputRef: RefObject<HTMLInputElement | null>;
   mentionedPaths: string[];
   removeMentionChip: (p: string) => void;
-  visibleQueuedMessages: readonly QueuedMessage[];
   /** Bumped by every send; the strips a send clears leave in that same commit. */
   sendCount: number;
-  handleCancelQueued: (id: string) => void;
   enhanceAnim: { oldText: string; newText: string | null } | null;
   onEnhanceAnimDone: () => void;
-  enhancement: { plain: string; segments: PromptSegment[] } | null;
-  setEnhancement: Dispatch<SetStateAction<{ plain: string; segments: PromptSegment[] } | null>>;
+  enhancement: DraftEnhancement | null;
+  setEnhancement: Dispatch<SetStateAction<DraftEnhancement | null>>;
   enhancing: boolean;
   enhanceHintVisible: boolean;
   runEnhance: () => Promise<void>;
@@ -94,6 +86,8 @@ export interface ComposerProps {
   navigateHistory: (dir: -1 | 1, el: HTMLTextAreaElement) => boolean;
   submit: () => void;
   requestCancel: () => void;
+  // Replaces the attach button (the live preview puts its element picker here).
+  leadAction?: ReactNode;
 }
 
 /** The `!` command picker's state; App owns it, the composer drives it. */
@@ -120,7 +114,6 @@ export interface ShellMenu {
  */
 export function Composer({
   workspaceMode,
-  state,
   composerRef,
   isFileDragOver,
   scheduleInvalid,
@@ -155,9 +148,7 @@ export function Composer({
   fileInputRef,
   mentionedPaths,
   removeMentionChip,
-  visibleQueuedMessages,
   sendCount,
-  handleCancelQueued,
   enhanceAnim,
   onEnhanceAnimDone,
   enhancement,
@@ -178,7 +169,10 @@ export function Composer({
   navigateHistory,
   submit,
   requestCancel,
+  leadAction,
 }: ComposerProps): React.ReactElement {
+  const keyAction = sendKeyAction({ shellMode, running, kenRunning, autopilotReviewing });
+  const stopping = keyAction !== "send";
   return (
     <div
       ref={composerRef}
@@ -232,36 +226,28 @@ export function Composer({
         sendCount={sendCount}
       />
       <ReferencedFiles paths={mentionedPaths} onRemove={removeMentionChip} sendCount={sendCount} />
-      <CacheExpiryNotice
-        expiry={state?.cacheExpiry}
-        running={running}
-        sendCount={sendCount}
-        onCompact={() =>
-          void sendPrompt("/compact").catch(() =>
-            toast("Couldn't start compaction. Try again.", "error"),
-          )
-        }
-      />
-      <QueuedBar messages={visibleQueuedMessages} onCancel={handleCancelQueued} />
       <div className="inputrow">
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="image/*,video/*"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            if (e.target.files) void addFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <button
-          className="icon-circle"
-          title="Attach files"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <PaperclipIcon size={15} />
-        </button>
+        {leadAction ?? (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              style={{ display: "none" }}
+              onChange={(e) => {
+                if (e.target.files) void addFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <button
+              className="icon-circle"
+              title="Attach files"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <PaperclipIcon size={15} />
+            </button>
+          </>
+        )}
         <div className="input-stack">
           {enhanceAnim && (
             <EnhanceDissolve
@@ -322,9 +308,10 @@ export function Composer({
               setCaret(e.target.selectionStart ?? e.target.value.length);
               // Typing exits history-recall mode so ↑/↓ start fresh next time.
               if (historyIndex !== null) setHistoryIndex(null);
-              // Drop the enhancement the instant the text diverges from it, so
-              // the highlighted preview/bubble never misalign with edited text.
-              if (enhancement && e.target.value !== enhancement.plain) setEnhancement(null);
+              // Re-anchor the corrected terms onto the edited text so their
+              // highlights survive edits; terms the edit touched are dropped.
+              if (enhancement && e.target.value !== enhancement.plain)
+                setEnhancement(followDraftEdit(enhancement, input, e.target.value));
               updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
             }}
             onClick={(e) => {
@@ -391,11 +378,10 @@ export function Composer({
                 e.preventDefault();
                 submit();
               } else if (e.key === "Escape") {
-                // Cancel the build if it's running; otherwise cancel Ken so the
-                // Escape stops him too, like the Stop key on his bar.
+                // Escape stops whatever the send key would stop.
                 if (slashOpen) setInput("");
-                else if (running && !cancelling) requestCancel();
-                else if (kenRunning) void cancelKen();
+                else if (keyAction === "stop-run" && !cancelling) requestCancel();
+                else if (keyAction === "stop-ken") void cancelKen();
               }
             }}
             autoFocus
@@ -421,31 +407,29 @@ export function Composer({
               {enhancing ? "Enhancing\u2026" : "Enhance"}
             </button>
           )}
-          <WorkingBeam active={running} size="sm" />
           {/* A command runs alongside the agent, so mid-run this is Run, not Stop. */}
           <button
-            className="icon-circle icon-circle-primary"
+            className={`icon-circle icon-circle-primary${stopping ? " icon-circle-stop" : ""}`}
             title={
               shellMode
                 ? "Run command"
-                : running
+                : keyAction === "stop-run"
                   ? "Stop the run"
-                  : attachmentsLoading
-                    ? "Loading attachments…"
-                    : "Send"
+                  : keyAction === "stop-ken"
+                    ? `Stop ${MENTOR_NAME}`
+                    : attachmentsLoading
+                      ? "Loading attachments…"
+                      : "Send"
             }
             aria-label={shellMode ? "Run command" : undefined}
-            disabled={shellMode ? sendDisabled : cancelling || (!running && sendDisabled)}
+            disabled={shellMode ? sendDisabled : cancelling || (!stopping && sendDisabled)}
             onClick={() => {
-              if (running && !shellMode) requestCancel();
+              if (keyAction === "stop-run") requestCancel();
+              else if (keyAction === "stop-ken") void cancelKen();
               else submit();
             }}
           >
-            {running && !shellMode ? (
-              <SquareIcon size={12} weight="fill" />
-            ) : (
-              <ArrowUpIcon size={16} />
-            )}
+            {stopping ? <SquareIcon size={12} weight="fill" /> : <ArrowUpIcon size={16} />}
           </button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 {
   "name": "gg-framework",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "packageManager": "pnpm@10.17.1",
   "scripts": {
@@ -13,13 +14,12 @@
     "test": "pnpm -r test"
   },
   "devDependencies": {
-    "@changesets/cli": "^2.31.0",
+    "@changesets/cli": "^2.31.1",
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.10.0",
+    "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",
-    "playwright": "^1.63.0",
-    "prettier": "^3.9.6",
-    "tsup": "^8.5.1",
-    "typescript-eslint": "^8.70.0"
+    "prettier": "^3.10.1",
+    "tsup": "^9.0.0",
+    "typescript-eslint": "^8.73.0"
   }
 }

@@ -314,7 +314,7 @@ export interface AcpModeOptions {
   /** `~/.gg` by default; where goals (`goals/`) and sessions live. */
   agentDir?: string;
   /**
-   * `ask_user` soft deadline (default: the desktop's interactive 10 min). Past
+   * `ask_user` soft deadline (default: the desktop's interactive 5 min). Past
    * it the model hears "no answer yet" and the client's question stays open.
    */
   askUserDeadlineMs?: number;
@@ -356,7 +356,7 @@ const TOOL_KINDS: Record<string, string> = {
   edit: "edit",
   write: "edit",
   bash: "execute",
-  screenshot: "execute",
+  browser: "execute",
   web_fetch: "fetch",
   source_path: "fetch",
   subagent: "think",

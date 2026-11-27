@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [22.x]
+        node: [24.x]
     steps:
       - uses: actions/checkout@v7
 
@@ -102,6 +102,8 @@ jobs:
           # every artifact — including the sidecar this job never builds (that
           # one is reported in the `app` job, which bundles it).
           node .github/ci/size-gate.mjs --only dist:ggcoder
+          # Fixed cost of every request: the cached system-prompt prefix.
+          node .github/ci/size-gate.mjs --only prompt:prefix
           node .github/ci/startup-gate.mjs
           node .github/ci/sidecar-startup-gate.mjs
 
@@ -112,6 +114,8 @@ jobs:
         run: |
           pnpm lint
           pnpm format:check
+          # The on-demand Claude Code download must match the pinned Agent SDK.
+          node .github/ci/claude-code-manifest.mjs --check
 
       - name: Typecheck
         shell: bash
@@ -194,7 +198,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.x
+          node-version: 24.x
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -238,14 +242,18 @@ jobs:
         run: node gg-app/scripts/smoke-sidecar.mjs
         shell: bash
 
-      # OS-independent slice of the sidecar bundle (app-sidecar.mjs + skills;
-      # node_modules carries platform-conditional binaries so one baseline
-      # cannot hold across the matrix).
+      # app-sidecar.mjs + skills share one baseline; the copied node_modules
+      # carries native binaries, so size-gate baselines it per OS/arch.
       - name: Sidecar size report
-        run: node .github/ci/size-gate.mjs --only sidecar
+        run: |
+          node .github/ci/size-gate.mjs --only sidecar
+          node .github/ci/size-gate.mjs --only sidecar:deps
         shell: bash
 
-      - name: Frontend build + initial JavaScript size report
+      # Blocking: the initial JavaScript is what every window loads before it
+      # can render. Past baseline + max(2%, 10KB) the step fails; re-baseline
+      # with `--update --only frontend:initial` only for intended growth.
+      - name: Frontend build + initial JavaScript size gate
         shell: bash
         run: |
           pnpm --filter gg-app build

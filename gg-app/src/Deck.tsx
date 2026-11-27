@@ -1,4 +1,4 @@
-import { CODER_NAME, MENTOR_NAME, WORLD_ENABLED } from "./brand";
+import { CODER_NAME, MENTOR_NAME } from "./brand";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   getGitOverview,
@@ -16,6 +16,7 @@ import {
 } from "./agent";
 import type { ActiveSchedule } from "./RunningSchedulesButton";
 import { RunningSchedulesButton } from "./RunningSchedulesButton";
+import { BranchPicker } from "./BranchPicker";
 import { CIIndicator } from "./CIIndicator";
 import { PanelHead } from "./DeckPanelHead";
 import { useDeckEscape } from "./deck-escape";
@@ -57,6 +58,8 @@ export type DeckPanelId =
   | "health"
   | "scorecard"
   | "goal"
+  | "folders"
+  | "preview"
   | "trophies";
 
 /** A tool that used to be a pop-up dialog, now shown in the deck. */
@@ -64,8 +67,19 @@ export interface DeckTool {
   title: string;
   meta?: ReactNode;
   body: ReactNode;
+  /** A short tool: the panel hugs its content instead of taking the full tool height. */
+  fit?: boolean;
 }
-export type DeckToolId = "notes" | "todo" | "brain" | "checklist" | "health" | "scorecard" | "goal";
+export type DeckToolId =
+  | "notes"
+  | "todo"
+  | "brain"
+  | "checklist"
+  | "health"
+  | "scorecard"
+  | "goal"
+  | "folders"
+  | "preview";
 
 export interface DeckProps {
   state: AgentState | null;
@@ -78,8 +92,8 @@ export interface DeckProps {
   status: ReactNode;
   /** The message box (Composer). Kept mounted, hidden, while a panel is open. */
   composer: ReactNode;
-  /** The ⋯ keypad's keys. */
-  menu: ReactNode;
+  /** The ⋯ keypad's keys; null leaves the ⋯ key off the rail. */
+  menu: ReactNode | null;
   running: boolean;
   contextPct: number;
   models: readonly ModelOption[];
@@ -94,8 +108,6 @@ export interface DeckProps {
   onReviewHealth?: (prompt: string, label: string) => boolean;
   /** The window number, shown in the usage panel. */
   usageExtras: ReactNode;
-  /** Shows World full-window over this workspace. */
-  onOpenWorld: () => void;
   /** Level and rank, for the usage panel's level row (it opens Scorecard). */
   progress: ProgressSnapshot | null;
   /** Every trophy, for the trophies key and its panel; null until loaded. */
@@ -110,6 +122,11 @@ export interface DeckProps {
    *  it. While on, the composer's text becomes a one-shot order for the mentor
    *  instead of a message to GC. It never touches Autopilot (that lives in ⋯). */
   mentorOrder?: { active: boolean; onToggle: () => void } | null;
+  /**
+   * Re-open this window in `path` (its own worktree, from the branch picker),
+   * resuming its conversation. Undefined where a window can't move (Goals).
+   */
+  onMoveToWorktree?: (path: string, sessionPath: string | null) => Promise<void>;
 }
 
 /**
@@ -191,7 +208,7 @@ export function Deck(props: DeckProps): React.ReactElement {
       {/* While a panel has the deck, the status line and message box step
           aside, but stay laid out at their full width, just invisible and
           inert. Nothing inside re-measures, remounts or replays an entrance
-          on the way back (the cache notice, the draft's height), so returning
+          on the way back (the composer strips, the draft's height), so returning
           is a fade, never a jump. */}
       <div className="deck-main" data-away={panel !== null || undefined} inert={panel !== null}>
         <div className="deck-status">
@@ -234,6 +251,8 @@ const PANEL_NAMES: Readonly<Record<DeckPanelId, string>> = {
   health: "Project Health",
   scorecard: "Scorecard",
   goal: "Goal settings",
+  folders: "Added folders",
+  preview: "Live preview",
   trophies: "Trophies",
 };
 
@@ -253,6 +272,7 @@ function Rail({
   mentor,
   maxGas,
   mentorOrder,
+  menu,
 }: DeckProps & {
   radio: Radio;
   toggle: (id: DeckPanelId, event: React.MouseEvent<HTMLElement>) => void;
@@ -340,15 +360,17 @@ function Rail({
           <span className="rail-label">On air</span>
         </button>
       )}
-      <button
-        type="button"
-        className="key rail-key more-key"
-        title="More: new session, notes, tasks, radio and more"
-        aria-label="More"
-        {...key("more")}
-      >
-        <Icon name="more-horiz" size={16} />
-      </button>
+      {menu !== null && (
+        <button
+          type="button"
+          className="key rail-key more-key"
+          title="More: new session, notes, tasks, radio and more"
+          aria-label="More"
+          {...key("more")}
+        >
+          <Icon name="more-horiz" size={16} />
+        </button>
+      )}
       {mentor && (
         <button
           type="button"
@@ -433,7 +455,14 @@ function PanelBody(
         />
       );
     case "git":
-      return <GitPanel state={props.state} onClose={close} />;
+      return (
+        <GitPanel
+          state={props.state}
+          running={props.running}
+          onMoveToWorktree={props.onMoveToWorktree}
+          onClose={close}
+        />
+      );
     case "usage":
       return (
         <UsagePanel
@@ -445,10 +474,6 @@ function PanelBody(
           onOpenScorecard={() => props.onPanelChange("scorecard")}
           trophies={props.trophies}
           onOpenTrophies={() => props.onPanelChange("trophies")}
-          onOpenWorld={() => {
-            props.onPanelChange(null);
-            props.onOpenWorld();
-          }}
           extras={props.usageExtras}
           onClose={close}
         />
@@ -474,7 +499,9 @@ function PanelBody(
     case "checklist":
     case "health":
     case "scorecard":
-    case "goal": {
+    case "goal":
+    case "folders":
+    case "preview": {
       const tool = props.tools[props.panel];
       return tool ? <ToolPanel tool={tool} onClose={close} /> : null;
     }
@@ -489,7 +516,9 @@ function isTool(panel: DeckPanelId): panel is DeckToolId {
     panel === "checklist" ||
     panel === "health" ||
     panel === "scorecard" ||
-    panel === "goal"
+    panel === "goal" ||
+    panel === "folders" ||
+    panel === "preview"
   );
 }
 
@@ -512,14 +541,14 @@ function ToolPanel({ tool, onClose }: { tool: DeckTool; onClose: () => void }): 
   return (
     <div className="deck-panel tool-panel">
       <PanelHead title={tool.title} meta={tool.meta} onClose={onClose} />
-      <div ref={bodyRef} className="tool-body" tabIndex={-1}>
+      <div ref={bodyRef} className={tool.fit ? "tool-body fit" : "tool-body"} tabIndex={-1}>
         <EmbeddedModal>{tool.body}</EmbeddedModal>
       </div>
     </div>
   );
 }
 
-type GitTab = "changes" | "pulls" | "issues";
+type GitTab = "changes" | "branches" | "pulls" | "issues";
 
 /**
  * The Git panel (the branch key): the working tree's changed files with line
@@ -529,9 +558,13 @@ type GitTab = "changes" | "pulls" | "issues";
  */
 function GitPanel({
   state,
+  running,
+  onMoveToWorktree,
   onClose,
 }: {
   state: AgentState | null;
+  running: boolean;
+  onMoveToWorktree?: (path: string, sessionPath: string | null) => Promise<void>;
   onClose: () => void;
 }): React.ReactElement {
   const branch = state?.gitBranch ?? null;
@@ -558,16 +591,21 @@ function GitPanel({
 
   const counts: Record<GitTab, number | null> = {
     changes: data ? data.changes.length : dirty,
+    branches: null,
     pulls: data?.pulls?.length ?? state?.gitHubPRs ?? null,
     issues: data?.issues?.length ?? state?.gitHubIssues ?? null,
   };
   const tabs: ReadonlyArray<{ id: GitTab; label: string }> = repo
     ? [
         { id: "changes", label: "Changes" },
+        { id: "branches", label: "Branches" },
         { id: "pulls", label: "Pull requests" },
         { id: "issues", label: "Issues" },
       ]
-    : [{ id: "changes", label: "Changes" }];
+    : [
+        { id: "changes", label: "Changes" },
+        { id: "branches", label: "Branches" },
+      ];
 
   return (
     <div className="deck-panel tool-panel git-panel">
@@ -602,7 +640,9 @@ function GitPanel({
         )}
       </div>
       <div className="tool-body git-body" role="tabpanel" tabIndex={-1}>
-        {failed ? (
+        {tab === "branches" ? (
+          <BranchPicker running={running} onMoveToWorktree={onMoveToWorktree} />
+        ) : failed ? (
           <p className="deck-note">Couldn&apos;t read this project&apos;s git status.</p>
         ) : !data ? (
           <p className="deck-note">Loading&hellip;</p>
@@ -755,7 +795,6 @@ function UsagePanel({
   onOpenScorecard,
   trophies,
   onOpenTrophies,
-  onOpenWorld,
   extras,
   onClose,
 }: {
@@ -767,7 +806,6 @@ function UsagePanel({
   onOpenScorecard: () => void;
   trophies: TrophySnapshot | null;
   onOpenTrophies: () => void;
-  onOpenWorld: () => void;
   extras: ReactNode;
   onClose: () => void;
 }): React.ReactElement {
@@ -841,18 +879,6 @@ function UsagePanel({
             >
               <Icon name="trophy" size={13} />
               <span className="well">{trophies.earned}</span>
-            </button>
-          )}
-          {WORLD_ENABLED && (
-            <button
-              type="button"
-              className="key key-sm trophy-key"
-              aria-label="World"
-              title="World: play the 3D game"
-              onClick={onOpenWorld}
-            >
-              <Icon name="play" size={13} />
-              <span className="well">World</span>
             </button>
           )}
           <button

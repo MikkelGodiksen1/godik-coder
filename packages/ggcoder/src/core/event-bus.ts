@@ -9,6 +9,8 @@ export interface BusEventMap {
   thinking_delta: { text: string };
   tool_call_start: { toolCallId: string; name: string; args: Record<string, unknown> };
   tool_call_update: { toolCallId: string; update: unknown };
+  /** A tool call's arguments as they stream in, before it runs: a big write shows progress. */
+  tool_call_delta: { toolCallId?: string; name?: string; chars: number; argsDelta?: string };
   tool_call_end: {
     toolCallId: string;
     result: string;
@@ -59,6 +61,8 @@ export interface BusEventMap {
   security_notice: { key: string; message: string };
   /** A guard blocked something (or found an infected installed package): a chat row. */
   security_block: { rule: string; target: string };
+  /** The window opened in another checkout for its branch (shown as a chat row). */
+  checkout_notice: { text: string };
 
   // Agent self-correction hooks (ideal review / verification / loop-break /
   // re-grounding). Carries only the semantic kind; the presentation layer owns
@@ -121,6 +125,7 @@ function emptyListenerSets(): ListenerSets {
     thinking_delta: new Set(),
     tool_call_start: new Set(),
     tool_call_update: new Set(),
+    tool_call_delta: new Set(),
     tool_call_end: new Set(),
     turn_end: new Set(),
     checkpoint: new Set(),
@@ -136,6 +141,7 @@ function emptyListenerSets(): ListenerSets {
     diagnostics: new Set(),
     security_notice: new Set(),
     security_block: new Set(),
+    checkout_notice: new Set(),
     hook: new Set(),
     hook_armed: new Set(),
     subagent_state: new Set(),
@@ -198,6 +204,14 @@ export class EventBus {
           toolCallId: event.toolCallId,
           name: event.name,
           args: event.args,
+        });
+        break;
+      case "toolcall_delta":
+        this.emit("tool_call_delta", {
+          toolCallId: event.toolCallId,
+          name: event.name,
+          chars: event.chars,
+          argsDelta: event.argsDelta,
         });
         break;
       case "tool_call_update":

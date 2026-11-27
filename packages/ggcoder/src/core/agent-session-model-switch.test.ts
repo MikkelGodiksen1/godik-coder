@@ -15,6 +15,7 @@ import { stream, StreamResult, type StreamEvent, type StreamResponse } from "@ke
 import { getModel } from "./model-registry.js";
 import { outputCapForRequest } from "./agent-session.js";
 import { AuthStorage } from "./auth-storage.js";
+import { getAllMcpServers } from "./mcp/index.js";
 
 vi.mock("@kenkaiiii/gg-ai", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -32,8 +33,13 @@ vi.mock("./mcp/index.js", async () => {
   const actual = await vi.importActual<typeof McpModule>("./mcp/index.js");
   return {
     ...actual,
+    getAllMcpServers: vi.fn(actual.getAllMcpServers),
     MCPClientManager: vi.fn(function MCPClientManagerMock() {
-      return { connectAll: vi.fn(async () => []), dispose: vi.fn(async () => {}) };
+      return {
+        connectAll: vi.fn(async () => []),
+        connectAllDetailed: vi.fn(async () => []),
+        dispose: vi.fn(async () => {}),
+      };
     }),
   };
 });
@@ -66,21 +72,30 @@ beforeEach(async () => {
     );
   await fs.mkdir(path.join(tempHome, ".gg"), { recursive: true });
   await fs.writeFile(
-    path.join(tempHome, ".gg", "claude-code-version.json"),
-    JSON.stringify({ version: "2.1.75", fetchedAt: Date.now() }),
-  );
-  await fs.writeFile(
     path.join(tempHome, ".gg", "auth.json"),
     JSON.stringify({
-      gemini: {
-        accessToken: "test-gemini-token",
-        refreshToken: "test-gemini-refresh",
+      "gemini-api": {
+        accessToken: "test-gemini-key",
+        refreshToken: "",
         expiresAt: Date.now() + 3_600_000,
-        projectId: "test-google-project",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
       },
-      anthropic: { accessToken: "t", refreshToken: "t", expiresAt: Date.now() + 3_600_000 },
-      openai: { accessToken: "t", refreshToken: "t", expiresAt: Date.now() + 3_600_000 },
+      anthropic: { accessToken: "t", refreshToken: "", expiresAt: Date.now() + 3_600_000 },
+      "openai-chatgpt": {
+        accessToken: "t",
+        refreshToken: "t",
+        expiresAt: Date.now() + 3_600_000,
+        accountId: "user-sub",
+        clientId: "oaiapp_test",
+        baseUrl: "https://api.openai.com/v1",
+      },
       moonshot: { accessToken: "t", refreshToken: "", expiresAt: Date.now() + 3_600_000 },
+      "glm-coding": {
+        accessToken: "glm-plan-key",
+        refreshToken: "",
+        expiresAt: Date.now() + 3_600_000,
+        baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      },
     }),
   );
 });
@@ -99,7 +114,7 @@ async function createSession() {
   const { AgentSession } = await import("./agent-session.js");
   const session = new AgentSession({
     provider: "openai",
-    model: "gpt-6.1-sol",
+    model: "gpt-6.2-sol",
     // Repo cwd so the bundled agent definitions register spawn_agent — the
     // Sol/Ultra orchestration block only renders when that tool exists, and it
     // is the model-dependent prompt content this test is about.
@@ -127,12 +142,48 @@ function cachedPrefix(content: string): string {
 }
 
 describe("AgentSession model switch", () => {
+  it("connects Z.AI's MCP servers for GLM-5.3 only, never for GLM-5.4", async () => {
+    const { AgentSession } = await import("./agent-session.js");
+    const session = new AgentSession({
+      provider: "glm",
+      model: "glm-5.3",
+      cwd: process.cwd(),
+      systemPrompt: "stable role prompt",
+      transient: true,
+      selfCorrectionHooks: false,
+    });
+    const zaiNames = async () => {
+      await vi.waitFor(() => expect(vi.mocked(getAllMcpServers)).toHaveBeenCalled());
+      const servers = await vi.mocked(getAllMcpServers).mock.results.at(-1)!.value;
+      return (servers as { name: string }[])
+        .map((s) => s.name)
+        .filter((name) => name.startsWith("zai_"));
+    };
+    try {
+      await session.initialize();
+      expect(vi.mocked(getAllMcpServers).mock.lastCall?.[1]).toBe("glm-plan-key");
+      expect(await zaiNames()).toContain("zai_vision");
+
+      vi.mocked(getAllMcpServers).mockClear();
+      await session.switchModel("glm", "glm-5.4");
+      expect(vi.mocked(getAllMcpServers).mock.lastCall?.[1]).toBeUndefined();
+      expect(await zaiNames()).toEqual([]);
+
+      // Another model that sees images keeps the same (empty) Z.AI set: no reconnect.
+      vi.mocked(getAllMcpServers).mockClear();
+      await session.switchModel("glm", "glm-5.3-flash");
+      expect(vi.mocked(getAllMcpServers)).not.toHaveBeenCalled();
+    } finally {
+      await session.dispose();
+    }
+  }, 30_000);
+
   it("enhances with the active model and its settings after switching providers", async () => {
     const session = await createSession();
     try {
       for (const [provider, model] of [
-        ["openai", "gpt-6.1-sol"],
-        ["anthropic", "claude-fable-5-1"],
+        ["openai", "gpt-6.2-sol"],
+        ["anthropic", "claude-fable-5-2"],
         ["gemini", "gemini-3.1-pro-preview"],
         ["openai", "custom-future-model"],
       ]) {
@@ -148,12 +199,8 @@ describe("AgentSession model switch", () => {
           thinking: "high",
           maxTokens: getModel(model)?.maxOutputTokens ?? 16384,
         });
-        if (provider === "anthropic") {
-          expect(request.userAgent).toMatch(/^claude-cli\//);
-        }
-        if (provider === "gemini") {
-          expect(request.projectId).toBe("test-google-project");
-        }
+        expect(request).not.toHaveProperty("userAgent");
+        expect(request).not.toHaveProperty("projectId");
       }
     } finally {
       await session.dispose();
@@ -192,7 +239,7 @@ describe("AgentSession model switch", () => {
     expect(
       outputCapForRequest({
         provider: "openai",
-        model: "gpt-6.1-sol",
+        model: "gpt-6.2-sol",
         maxTokens: 128_000,
         threshold,
         accountId: "acct",
@@ -228,13 +275,13 @@ describe("AgentSession model switch", () => {
     try {
       session.setThinkingLevel("high");
       const enhancement = session.enhancePrompt("fix bug");
-      await session.switchModel("anthropic", "claude-fable-5-1");
+      await session.switchModel("anthropic", "claude-fable-5-2");
       session.setThinkingLevel("low");
       release();
       await enhancement;
       expect(vi.mocked(stream).mock.lastCall![0]).toMatchObject({
         provider: "openai",
-        model: "gpt-6.1-sol",
+        model: "gpt-6.2-sol",
         thinking: "high",
       });
     } finally {
@@ -270,7 +317,7 @@ describe("AgentSession model switch", () => {
       const messages = session.getMessages();
       const last = messages[messages.length - 1]!;
       expect(last.role).toBe("user");
-      expect(String(last.content)).toContain("gpt-6.1-sol");
+      expect(String(last.content)).toContain("gpt-6.2-sol");
       expect(String(last.content)).toContain("gpt-5.5-codex");
       // Cross-provider switches name the provider on both sides.
       await session.switchModel("anthropic", "claude-test");
@@ -288,7 +335,7 @@ describe("AgentSession model switch", () => {
       const markers = session.getAppMarkers().filter((m) => m.kind === "model_switch");
       expect(markers).toHaveLength(1);
       expect(markers[0]!.data).toMatchObject({
-        from: "gpt-6.1-sol",
+        from: "gpt-6.2-sol",
         to: "gpt-5.5-codex",
         provider: "openai",
         fromProvider: "openai",
@@ -307,7 +354,7 @@ describe("AgentSession model switch", () => {
         modelName: "Claude Opus 5.5 Fast",
       });
       // Nothing changed: same model, no switch note, no marker.
-      expect(session.getState().model).toBe("gpt-6.1-sol");
+      expect(session.getState().model).toBe("gpt-6.2-sol");
       expect(session.getMessages()).toHaveLength(before.length);
       expect(session.getAppMarkers().filter((m) => m.kind === "model_switch")).toHaveLength(0);
 
@@ -326,7 +373,7 @@ describe("AgentSession model switch", () => {
     try {
       const before = [...session.getMessages()];
 
-      await session.switchModel("openai", "gpt-6.1-sol");
+      await session.switchModel("openai", "gpt-6.2-sol");
 
       expect(session.getMessages()).toHaveLength(before.length);
       expect(session.getAppMarkers().filter((m) => m.kind === "model_switch")).toHaveLength(0);

@@ -19,6 +19,12 @@ describe("providerLabel", () => {
     expect(providerRank("deepseek")).toBeLessThan(providerRank("huggingface"));
     expect(providerRank("huggingface")).toBeLessThan(providerRank("sakana"));
   });
+
+  it("labels both OpenCode plans and lists Go first", () => {
+    expect(providerLabel("opencode-go")).toBe("OpenCode Go");
+    expect(providerLabel("opencode")).toBe("OpenCode");
+    expect(providerRank("opencode-go")).toBeLessThan(providerRank("opencode"));
+  });
 });
 
 describe("providerRank", () => {
@@ -31,7 +37,7 @@ describe("providerRank", () => {
 
 describe("groupByProvider", () => {
   const models = [
-    { id: "gpt-6.1-sol", provider: "openai" },
+    { id: "gpt-6.2-sol", provider: "openai" },
     { id: "claude-sonnet-5", provider: "anthropic" },
     { id: "local/ollama/qwen3", provider: "local" },
     { id: "claude-opus-5-5", provider: "anthropic" },
@@ -72,5 +78,21 @@ describe("groupByProvider", () => {
         { id: "c", provider: "anthropic" },
       ]).map((g) => g.provider),
     ).toEqual(["anthropic", "alpha-labs", "zeta-labs", "local"]);
+  });
+
+  it("gives each local endpoint its own group, after the providers", () => {
+    const groups = groupByProvider([
+      { id: "local/kilo/minimax/minimax-m2:free", provider: "local", endpoint: "Kilo AI Gateway" },
+      { id: "local/lmstudio/qwen3", provider: "local", endpoint: "LM Studio" },
+      { id: "claude-sonnet-5", provider: "anthropic" },
+      { id: "local/kilo/x-ai/grok-code-fast-1", provider: "local", endpoint: "Kilo AI Gateway" },
+    ]);
+    expect(groups.map((g) => g.label)).toEqual([
+      "Anthropic",
+      "Local · Kilo AI Gateway",
+      "Local · LM Studio",
+    ]);
+    expect(new Set(groups.map((g) => g.key)).size).toBe(groups.length);
+    expect(groups[1]?.models).toHaveLength(2);
   });
 });

@@ -1,4 +1,4 @@
-import type { AskUserPrompt, MentorOrderStatus, PromptSegment } from "./agent";
+import type { AskUserPrompt, AttachmentChip, MentorOrderStatus, PromptSegment } from "./agent";
 import type { ChatErrorItem } from "./chat-error";
 import type { HookKind, VerificationReason } from "./HookNotice";
 import type { PlanDecision } from "./PlanDecisionNotice";
@@ -20,6 +20,8 @@ export type Item =
       command?: boolean;
       label?: string;
       images?: string[];
+      // Attached files and videos (images show in `images`).
+      attachments?: AttachmentChip[];
       files?: string[];
       // Corrected-term segments from the prompt enhancer, when this message was
       // sent unedited straight after an enhance. Drives the highlighted bubble.
@@ -59,7 +61,16 @@ export type Item =
   | { kind: "images"; id: number; images: TranscriptImage[]; caption?: string }
   // Image generation in progress — a shimmering square placeholder that gets
   // replaced by the final image when the tool result arrives.
-  | { kind: "generating_image"; id: number; prompt: string; toolCallId: string }
+  | {
+      kind: "generating_image";
+      id: number;
+      prompt: string;
+      toolCallId: string;
+      /** An animated GIF was asked for. */
+      gif: boolean;
+      /** Date.now() when the call started, for the progress estimate. */
+      startedAt: number;
+    }
   // Plan-mode entry banner (ASCII logo + optional reason).
   | { kind: "plan"; id: number; reason: string }
   // What the user did with a reviewed plan: an amber critter row.
@@ -80,6 +91,10 @@ export type Item =
       cancelled?: boolean;
       /** Soft deadline passed: the agent went on; an answer is still delivered late. */
       deferred?: boolean;
+      /** Autopilot Ken answered it in the user's place. */
+      answeredBy?: "ken";
+      /** Autopilot Ken left it to the user, with this reason. */
+      kenLeft?: string;
     }
   // A command the user ran themselves (`!cmd`). Its output streams through the
   // live-text store while it runs; `output` holds it once finished.

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { APP_NAME, brandText } from "./brand";
 import { theme } from "./theme";
 import { Modal } from "./Modal";
 import { ModalDismissButton } from "./modal-embed";
@@ -9,6 +10,8 @@ import {
   authOAuthStart,
   authOAuthCode,
   authLogout,
+  authSetBaseUrl,
+  openRouterCatalog,
   subscribe,
   type AuthProvider,
   type AuthMethod,
@@ -24,6 +27,44 @@ function untilLabel(epochMs: number): string {
   const mins = Math.max(1, Math.round((epochMs - Date.now()) / 60_000));
   if (mins < 60) return `${mins}m`;
   return `${Math.round(mins / 60)}h`;
+}
+
+const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+const CHATGPT_WELCOMED_KEY = "gg-chatgpt-plan-welcomed";
+
+/** True once the first-sign-in ChatGPT plan notice was shown on this machine. */
+function chatgptWelcomed(): boolean {
+  try {
+    return localStorage.getItem(CHATGPT_WELCOMED_KEY) === "1";
+  } catch {
+    return true;
+  }
+}
+
+function rememberChatgptWelcomed(): void {
+  try {
+    localStorage.setItem(CHATGPT_WELCOMED_KEY, "1");
+  } catch {
+    // Storage unavailable: the notice may show once more, which is harmless.
+  }
+}
+
+const LINK_STYLE: React.CSSProperties = {
+  color: theme.accent,
+  padding: 0,
+  font: "inherit",
+  border: "none",
+  background: "none",
+  cursor: "pointer",
+  textDecoration: "underline",
+};
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
 }
 
 interface Props {
@@ -59,6 +100,30 @@ export function ProviderLoginModal({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // This window started the sign-in (auth_done reaches every window).
+  const startedSignIn = useRef(false);
+  // OpenAI asks apps to confirm plan use once, after the first ChatGPT sign-in.
+  const [planWelcome, setPlanWelcome] = useState(false);
+  const [baseUrl, setBaseUrl] = useState(provider.currentBaseUrl ?? "");
+  // Only OpenRouter syncs a catalog today; `null` = not checked yet.
+  const syncsCatalog = provider.allowCustomBaseUrl === true && provider.value === "openrouter";
+  const [catalog, setCatalog] = useState<{ synced: boolean; count: number } | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (!syncsCatalog || !provider.connected) return;
+    let cancelled = false;
+    void openRouterCatalog("status")
+      .then((s) => {
+        if (!cancelled) setCatalog(s);
+      })
+      .catch(() => {
+        // The note simply stays hidden; Sync still works.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [syncsCatalog, provider.connected]);
 
   // Listen for OAuth progress events while this modal is open.
   useEffect(() => {
@@ -81,6 +146,11 @@ export function ProviderLoginModal({
           if (d.provider === provider.value) {
             setBusy(false);
             onChanged();
+            if (provider.value === "openai" && startedSignIn.current && !chatgptWelcomed()) {
+              rememberChatgptWelcomed();
+              setPlanWelcome(true);
+              return;
+            }
             onClose();
           }
           break;
@@ -102,7 +172,12 @@ export function ProviderLoginModal({
     setBusy(true);
     setError(null);
     try {
-      await authApiKey(provider.value, apiKey.trim(), variantKey);
+      await authApiKey(
+        provider.value,
+        apiKey.trim(),
+        variantKey,
+        provider.allowCustomBaseUrl ? baseUrl.trim() : undefined,
+      );
       onChanged();
       onClose();
     } catch (e) {
@@ -111,14 +186,62 @@ export function ProviderLoginModal({
     }
   }
 
-  async function startOAuth(): Promise<void> {
+  async function saveBaseUrl(): Promise<void> {
     if (busy) return;
     setBusy(true);
     setError(null);
-    setStatus("Starting login…");
     try {
-      await authOAuthStart(provider.value);
+      await authSetBaseUrl(provider.value, baseUrl);
+      // A synced list describes the old endpoint; fall back until re-synced.
+      if (catalog?.synced) setCatalog(await openRouterCatalog("reset"));
+      setStatus(
+        syncsCatalog
+          ? "Base URL saved. Sync models to list what this endpoint serves."
+          : "Base URL saved.",
+      );
+      onChanged();
     } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncModels(reset = false): Promise<void> {
+    if (syncing) return;
+    setSyncing(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const result = await openRouterCatalog(reset ? "reset" : "sync");
+      setCatalog(result);
+      setStatus(
+        reset
+          ? "Using the built-in model list."
+          : `Synced ${result.count} model${result.count === 1 ? "" : "s"} from ${hostOf(result.baseUrl)}` +
+              (result.skipped ? ` (${result.skipped} without tool calling left out).` : "."),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  // `account: "new"` registers another ChatGPT account or workspace, and may
+  // replace a sign-in that is still waiting on the browser.
+  async function startOAuth(account?: "new"): Promise<void> {
+    if (busy && account !== "new") return;
+    setBusy(true);
+    setError(null);
+    setNeedCode(false);
+    setStatus("Starting login…");
+    startedSignIn.current = true;
+    try {
+      if (account) await authOAuthStart(provider.value, { account });
+      else await authOAuthStart(provider.value);
+    } catch (e) {
+      startedSignIn.current = false;
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
@@ -152,8 +275,32 @@ export function ProviderLoginModal({
   }
 
   const apiKeyLabel = provider.apiKeyLabel ?? provider.label;
+  const baseUrlChanged =
+    provider.allowCustomBaseUrl === true &&
+    baseUrl.trim().replace(/\/+$/, "") !== (provider.currentBaseUrl ?? "");
+  // A connected key can move to another endpoint without being pasted again.
+  const savesBaseUrlOnly = provider.connected && !apiKey.trim() && baseUrlChanged;
   const connectedMethods = provider.connectedMethods ?? [];
   const guidance = provider.methodGuidance ?? [];
+
+  if (planWelcome) {
+    return (
+      <Modal title="You're using your ChatGPT plan" onClose={onClose}>
+        <div className="login-modal-desc">
+          Eligible requests in {APP_NAME} now use your ChatGPT plan. You can review usage and set a
+          limit for {APP_NAME} in ChatGPT settings.
+        </div>
+        <div className="modal-actions">
+          <button className="modal-btn" onClick={() => void openUrl(CHATGPT_USAGE_URL)}>
+            Manage usage
+          </button>
+          <button className="modal-btn primary" autoFocus onClick={onClose}>
+            Got it
+          </button>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal title={`Connect ${provider.label}`} onClose={onClose}>
@@ -194,7 +341,7 @@ export function ProviderLoginModal({
                     )}
                   </div>
                   {g.billing && <div className="login-method-card-line">{g.billing}</div>}
-                  {g.when && <div className="login-method-card-line">{g.when}</div>}
+                  {g.when && <div className="login-method-card-line">{brandText(g.when)}</div>}
                   {g.requires && (
                     <div className="login-method-card-note">{`Needs: ${g.requires}`}</div>
                   )}
@@ -232,12 +379,14 @@ export function ProviderLoginModal({
           {provider.apiKeyVariants && provider.apiKeyVariants.length > 1 && (
             <>
               <div className="modal-label" style={{ color: theme.textMuted }}>
-                Endpoint
+                Key type
               </div>
-              <div className="login-method-row">
+              <div className="login-method-row" role="radiogroup" aria-label="Key type">
                 {provider.apiKeyVariants.map((v) => (
                   <button
                     key={v.key}
+                    role="radio"
+                    aria-checked={variantKey === v.key}
                     className={"modal-btn" + (variantKey === v.key ? " primary" : "")}
                     onClick={() => setVariantKey(v.key)}
                   >
@@ -247,6 +396,25 @@ export function ProviderLoginModal({
               </div>
             </>
           )}
+          {/* What this key bills: the chosen variant's line, or the provider's
+              own guidance (e.g. GLM's Coding Plan can't be used here). */}
+          {(() => {
+            const variant = provider.apiKeyVariants?.find((v) => v.key === variantKey);
+            const keyGuidance = guidance.find((g) => g.method === "apikey");
+            const lines =
+              variant?.billing && (provider.apiKeyVariants?.length ?? 0) > 1
+                ? [variant.billing]
+                : single
+                  ? [keyGuidance?.billing, keyGuidance?.when].map((l) => l && brandText(l))
+                  : [];
+            return lines
+              .filter((line): line is string => Boolean(line))
+              .map((line) => (
+                <div key={line} className="login-method-note">
+                  {line}
+                </div>
+              ));
+          })()}
           <div className="modal-label" style={{ color: theme.textMuted }}>
             {apiKeyLabel} API key
           </div>
@@ -262,6 +430,54 @@ export function ProviderLoginModal({
               if (e.key === "Enter") void submitApiKey();
             }}
           />
+          {provider.allowCustomBaseUrl && (
+            <>
+              <div className="modal-label" style={{ color: theme.textMuted }}>
+                API base URL (optional)
+              </div>
+              <input
+                className="modal-input"
+                style={{ color: theme.text, background: theme.inputBackground }}
+                value={baseUrl}
+                aria-label="API base URL"
+                inputMode="url"
+                placeholder={provider.defaultBaseUrl ?? "https://"}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  if (savesBaseUrlOnly) void saveBaseUrl();
+                  else void submitApiKey();
+                }}
+              />
+            </>
+          )}
+          {syncsCatalog && provider.connected && (
+            <div className="login-method-note">
+              {catalog?.synced
+                ? `Model list synced from the endpoint (${catalog.count}).`
+                : "Using the built-in model list."}{" "}
+              <button
+                className="link-btn"
+                style={LINK_STYLE}
+                disabled={syncing || busy}
+                onClick={() => void syncModels()}
+              >
+                {syncing ? "Syncing\u2026" : "Sync models"}
+              </button>
+              {catalog?.synced && !syncing && (
+                <>
+                  {" · "}
+                  <button
+                    className="link-btn"
+                    style={LINK_STYLE}
+                    onClick={() => void syncModels(true)}
+                  >
+                    Use built-in list
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </>
       )}
 
@@ -273,6 +489,23 @@ export function ProviderLoginModal({
               You'll be sent to {provider.label} in your browser to authorize access.
             </div>
           )}
+          {/* Each ChatGPT registration is bound to one account and workspace;
+              picking another in OpenAI's page ends on its "only available to
+              members of its workspace" error, with no way back to the app. */}
+          {provider.value === "openai" && (
+            <div className="login-method-note">
+              {busy || needCode
+                ? "ChatGPT says the app is only for another workspace? "
+                : "Switching ChatGPT accounts or workspaces? "}
+              <button
+                className="link-btn"
+                style={LINK_STYLE}
+                onClick={() => void startOAuth("new")}
+              >
+                Use a different account or workspace
+              </button>
+            </div>
+          )}
           {needCode && (
             <>
               <div className="modal-label" style={{ color: theme.textMuted }}>
@@ -282,7 +515,7 @@ export function ProviderLoginModal({
                 className="modal-input"
                 style={{ color: theme.text, background: theme.inputBackground }}
                 value={code}
-                placeholder="Paste the code"
+                placeholder="Paste the code or callback URL"
                 autoFocus
                 onChange={(e) => setCode(e.target.value)}
                 onKeyDown={(e) => {
@@ -311,19 +544,7 @@ export function ProviderLoginModal({
       {onOpenHfPull && (
         <div className="login-method-note">
           Want to run a model locally instead?{" "}
-          <button
-            className="link-btn"
-            style={{
-              color: theme.accent,
-              padding: 0,
-              font: "inherit",
-              border: "none",
-              background: "none",
-              cursor: "pointer",
-              textDecoration: "underline",
-            }}
-            onClick={onOpenHfPull}
-          >
+          <button className="link-btn" style={LINK_STYLE} onClick={onOpenHfPull}>
             Search Hugging Face and download with Ollama
           </button>
         </div>
@@ -353,15 +574,24 @@ export function ProviderLoginModal({
         <ModalDismissButton onClick={onClose}>
           {needCode || busy ? "Cancel" : "Close"}
         </ModalDismissButton>
-        {method === "apikey" && (
-          <button
-            className="modal-btn primary"
-            disabled={!apiKey.trim() || busy}
-            onClick={() => void submitApiKey()}
-          >
-            {busy ? "Connecting…" : "Connect"}
-          </button>
-        )}
+        {method === "apikey" &&
+          (savesBaseUrlOnly ? (
+            <button
+              className="modal-btn primary"
+              disabled={busy}
+              onClick={() => void saveBaseUrl()}
+            >
+              {busy ? "Saving…" : "Save base URL"}
+            </button>
+          ) : (
+            <button
+              className="modal-btn primary"
+              disabled={!apiKey.trim() || busy}
+              onClick={() => void submitApiKey()}
+            >
+              {busy ? "Connecting…" : "Connect"}
+            </button>
+          ))}
         {method === "oauth" && needCode && (
           <button
             className="modal-btn primary"
@@ -373,7 +603,8 @@ export function ProviderLoginModal({
         )}
         {method === "oauth" && !needCode && (
           <button className="modal-btn primary" disabled={busy} onClick={() => void startOAuth()}>
-            {busy ? "Waiting…" : "Continue"}
+            {/* OpenAI's sign-in button must read "Continue with ChatGPT". */}
+            {busy ? "Waiting…" : provider.value === "openai" ? "Continue with ChatGPT" : "Continue"}
           </button>
         )}
       </div>

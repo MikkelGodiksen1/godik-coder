@@ -46,7 +46,9 @@ function promptContext(running = false) {
   const ctx = {
     mode: "code",
     cwd: "/tmp/prompt-accepted",
-    asks: { cancelAll: vi.fn() },
+    sessionId: "me",
+    asks: { pendingCount: 0, cancelAll: vi.fn() },
+    startGoalFromMessage: vi.fn(async () => {}),
     runLifecycle: {
       running,
       generation: 1,

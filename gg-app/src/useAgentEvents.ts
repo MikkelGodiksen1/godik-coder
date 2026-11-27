@@ -8,7 +8,6 @@ import {
   type SubAgentStatePayload,
   type AgentState,
   type BackgroundTask,
-  type CacheExpiryStatus,
   type ModelOption,
   type ProjectTask,
   type QueuedMessage,
@@ -18,10 +17,12 @@ import {
   askItemFor,
   closeAsks,
   closeAsksNotIn,
+  completeAskFromSidecar,
   isAskUserPrompt,
   dropSupersededAsk,
   markAskAnswered,
   markAskDeferred,
+  markAskLeftByKen,
   parseOpenAskPrompts,
   withOpenAsks,
 } from "./ask-user";
@@ -35,7 +36,7 @@ import { type SubAgentLine } from "./SubAgentFeed";
 import { playSound } from "./sounds";
 import { takeNewSecurityNotices, withSecurityRow } from "./security-notices";
 import { toast } from "./toast";
-import { findCompletedSteps, countPlanSteps } from "./plan-steps";
+import { findCompletedSteps, countPlanSteps, stepsDoneThrough } from "./plan-steps";
 import type { PendingAttachment } from "./attachments";
 import type { Item } from "./App";
 import { readChatError } from "./chat-error";
@@ -193,6 +194,9 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
 
   // ── Event-machine private refs (used nowhere outside this hook) ──
   const streamingIdRef = useRef<number | null>(null);
+  // A model turn ended: its text is complete, so the next turn's text gets its
+  // own bubble instead of running on ("…skills.**Next reply**") in one run.
+  const turnEndedRef = useRef(false);
   const pendingChunksRef = useRef<string>("");
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Transcript id of the active sub-agent group for this run (null until the
@@ -635,6 +639,22 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           });
           break;
         }
+        case "live_preview_prompt": {
+          // Sent from the live preview chat on the running web app: show the
+          // typed words and the picked element, not the context block the agent
+          // receives (core/live-preview.ts in ggcoder).
+          const text = typeof d.text === "string" ? d.text : "";
+          const element = typeof d.element === "string" && d.element ? d.element : null;
+          if (!text.trim() && !element) break;
+          stickToBottomRef.current = true;
+          pushItem({
+            kind: "user",
+            id: nextId(),
+            text,
+            ...(element ? { attachments: [{ kind: "file" as const, name: element }] } : {}),
+          });
+          break;
+        }
         case "run_start":
           // Land any still-buffered sub-agent snapshots on their (previous
           // run's) group before the active-group pointer resets below.
@@ -650,6 +670,7 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           runOpenRef.current = true;
           runErroredRef.current = false;
           runFromItemRef.current = lastIssuedId();
+          turnEndedRef.current = false;
 
           tokensRef.current = 0;
           turnsRef.current = 0;
@@ -680,20 +701,26 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
         case "text_delta": {
           finalizeThinking();
           const chunk = String(d.text ?? "");
+          if (turnEndedRef.current) {
+            turnEndedRef.current = false;
+            endStreamingText();
+          }
           appendAssistant(chunk);
           // Track plan-step completion for the activity bar. Accumulate the
           // run's assistant text (markers can split across deltas) and union in
           // any [DONE:n] step numbers seen so far.
           assistantTextRef.current += chunk;
-          const done = findCompletedSteps(assistantTextRef.current);
-          if (done.length > 0) {
-            const next = new Set(planDoneRef.current);
-            for (const n of done) {
-              if (n >= 1 && n <= planTotalRef.current) next.add(n);
-            }
-            if (next.size !== planDoneRef.current.size) {
-              planDoneRef.current = next;
-              setPlanDone(next);
+          // No approved plan, no step to mark: skip the marker scan, which
+          // reads everything the run has written so far, once per delta.
+          if (planTotalRef.current > 0) {
+            const done = findCompletedSteps(assistantTextRef.current);
+            if (done.length > 0) {
+              const next = new Set(planDoneRef.current);
+              for (const n of stepsDoneThrough(done, planTotalRef.current)) next.add(n);
+              if (next.size !== planDoneRef.current.size) {
+                planDoneRef.current = next;
+                setPlanDone(next);
+              }
             }
           }
           break;
@@ -773,7 +800,14 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           if (name === "generate_image") {
             const prompt = typeof args.prompt === "string" ? args.prompt : "generating image…";
             endStreamingText();
-            pushItem({ kind: "generating_image", id: nextId(), prompt, toolCallId });
+            pushItem({
+              kind: "generating_image",
+              id: nextId(),
+              prompt,
+              toolCallId,
+              gif: typeof args.gif === "object" && args.gif !== null,
+              startedAt: Date.now(),
+            });
           }
           break;
         }
@@ -791,26 +825,39 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           const groupId = subagentGroupIdRef.current;
           if (!update || groupId === null) break;
           const activity = update.currentActivity;
-          setItems((prev) =>
-            prev.map((it) => {
-              if (it.kind !== "subagent_group" || it.id !== groupId) return it;
-              return {
-                ...it,
-                agents: it.agents.map((a) => {
-                  if (a.toolCallId !== id) return a;
-                  const last = a.activities[a.activities.length - 1];
-                  const activities =
-                    activity && activity !== last ? [...a.activities, activity] : a.activities;
-                  return {
-                    ...a,
-                    toolUseCount: update.toolUseCount ?? a.toolUseCount,
-                    tokenUsage: update.tokenUsage ?? a.tokenUsage,
-                    activities: activities.slice(-12),
-                  };
-                }),
-              };
-            }),
-          );
+          setItems((prev) => {
+            const index = prev.findIndex((it) => it.kind === "subagent_group" && it.id === groupId);
+            if (index === -1) return prev;
+            const group = prev[index];
+            if (group.kind !== "subagent_group") return prev;
+            const agentIndex = group.agents.findIndex((a) => a.toolCallId === id);
+            if (agentIndex === -1) return prev;
+            const agent = group.agents[agentIndex];
+            const last = agent.activities[agent.activities.length - 1];
+            const activities =
+              activity && activity !== last ? [...agent.activities, activity] : agent.activities;
+            const toolUseCount = update.toolUseCount ?? agent.toolUseCount;
+            const tokenUsage = update.tokenUsage ?? agent.tokenUsage;
+            // Most updates are progress from some other tool (every stdout
+            // chunk of a shell command is one). One that changes nothing leaves
+            // the transcript as it is, so React has nothing to render.
+            const unchanged =
+              toolUseCount === agent.toolUseCount &&
+              tokenUsage === agent.tokenUsage &&
+              activities === agent.activities &&
+              agent.activities.length <= 12;
+            if (unchanged) return prev;
+            const next = [...prev];
+            next[index] = {
+              ...group,
+              agents: group.agents.map((a, i) =>
+                i === agentIndex
+                  ? { ...a, toolUseCount, tokenUsage, activities: activities.slice(-12) }
+                  : a,
+              ),
+            };
+            return next;
+          });
           break;
         }
         case "tool_call_end": {
@@ -889,6 +936,7 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
               }
             | undefined;
           turnsRef.current += 1;
+          turnEndedRef.current = true;
           if (usage && typeof usage.outputTokens === "number") {
             tokensRef.current += usage.outputTokens;
             setTokens(tokensRef.current);
@@ -904,6 +952,10 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           }
           break;
         }
+        case "truncated":
+          // A reply cut off at the output limit continues mid-sentence: keep one bubble.
+          if (d.continued === true) turnEndedRef.current = false;
+          break;
         case "agent_done": {
           // The loop stopped and no review was injected, so anything held under
           // arming was the real final answer after all — paint it.
@@ -1148,8 +1200,9 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           }
           break;
         case "ask_user_answered":
-          // Answered — maybe from another client (the glasses): the band reads
-          // as answered with those answers. Already sent here = nothing to do.
+          // Answered — by another client (the glasses) or by autopilot Ken
+          // (`by: "ken"`): the band reads as answered with those answers.
+          // Already sent here = nothing to do.
           if (typeof d.id === "string" && typeof d.answers === "object" && d.answers !== null) {
             const promptId = d.id;
             const answers = Object.fromEntries(
@@ -1159,8 +1212,11 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
                   (Array.isArray(e[1]) && e[1].every((v) => typeof v === "string")),
               ),
             );
+            const byKen = d.by === "ken";
             setItems((prev) => {
-              const next = markAskAnswered(prev, promptId, answers, nextId);
+              const next = byKen
+                ? completeAskFromSidecar(prev, promptId, answers, nextId)
+                : markAskAnswered(prev, promptId, answers, nextId);
               return next.length === prev.length && next.every((it, i) => it === prev[i])
                 ? prev
                 : next;
@@ -1177,6 +1233,14 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
               const next = dropSupersededAsk(prev, promptId);
               return next.length === prev.length ? prev : next;
             });
+          }
+          break;
+        case "ask_user_left":
+          // Autopilot Ken left the card to the user; it stays open.
+          if (typeof d.id === "string") {
+            const promptId = d.id;
+            const reason = typeof d.reason === "string" ? d.reason : "";
+            setItems((prev) => markAskLeftByKen(prev, promptId, reason));
           }
           break;
         case "ask_user_closed":
@@ -1347,6 +1411,13 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           schedulePromotionEnd();
           break;
         }
+        case "checkout_notice": {
+          // The conversation reopened somewhere new for its branch.
+          if (typeof d.text === "string" && d.text) {
+            pushItem({ kind: "info", id: nextId(), text: d.text });
+          }
+          break;
+        }
         case "security_block": {
           // A guard refused a step: a lasting row in the chat (the step line
           // above the composer is gone once the run ends).
@@ -1446,9 +1517,6 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           setTokens(0);
           setDoneStatus(null);
           setContextTokens(0);
-          // A fresh session has no history, so nothing to re-read: drop the
-          // previous chat's cold-cache notice instead of carrying it over.
-          setState((s) => (s ? { ...s, cacheExpiry: null } : s));
           setPlanReview(null);
           planReviewContentRef.current = null;
           {
@@ -1471,13 +1539,6 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           endStreamingText();
           subagentGroupIdRef.current = null;
           subagentGroupByAgentRef.current.clear();
-          break;
-        case "cache_expiry":
-          // Live cold-cache status pushed after a run, compaction or model
-          // switch settles. Null (empty chat / no known TTL) hides the notice.
-          setState((s) =>
-            s ? { ...s, cacheExpiry: (e.data as CacheExpiryStatus | null) ?? null } : s,
-          );
           break;
         case "models_change":
           // The set of usable models changed: local-model discovery landed
@@ -1519,6 +1580,8 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
                     d.gitHubCI !== undefined ? (d.gitHubCI as AgentState["gitHubCI"]) : s.gitHubCI,
                   projectHealth: d.projectHealth !== undefined ? d.projectHealth : s.projectHealth,
                   additionalRoots: (d.additionalRoots as string[] | undefined) ?? s.additionalRoots,
+                  worktreeOf:
+                    d.worktreeOf !== undefined ? (d.worktreeOf as string | null) : s.worktreeOf,
                 }
               : s,
           );

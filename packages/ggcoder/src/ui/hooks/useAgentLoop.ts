@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import {
   agentLoop,
   type AgentEvent,
+  type AgentOptions,
   type AgentTool,
   type AgentTurnTiming,
   type TransformContextOptions,
@@ -22,10 +23,20 @@ import {
   type CycleDetection,
   type LoopBreakStats,
 } from "../../core/loop-breaker.js";
-import { getClaudeCliUserAgent } from "../../core/claude-code-version.js";
-import { resolveSessionTurnToolResultCharLimit } from "../../core/agent-session.js";
-import { kimiCodingHeaders, isKimiCodingEndpoint } from "../../core/oauth/kimi.js";
+import {
+  resolveSessionToolResultCharLimit,
+  resolveSessionTurnToolResultCharLimit,
+} from "../../core/agent-session.js";
+import { claudeCodeLoop } from "../../core/claude-code/loop.js";
+import type { ClaudeCodeProcess } from "../../core/claude-code/complete.js";
+import {
+  CLAUDE_CODE_SEED_CHARS,
+  claudeCodeResumeId,
+  type ClaudeCodeSessionState,
+} from "../../core/claude-code/session-sync.js";
+import { flagUntrustedToolResult } from "../../core/injection-detect.js";
 import { log } from "../../core/logger.js";
+import { recordUserDecision } from "../../core/regrounding.js";
 import { wrapSteeringContent } from "../../core/steering.js";
 
 /** Extract plain text from this run's user input — the verbatim request that
@@ -118,7 +129,6 @@ export interface AgentLoopOptions {
   apiKey?: string;
   baseUrl?: string;
   accountId?: string;
-  projectId?: string;
   /** Resolve fresh credentials before each run (e.g. OAuth token refresh).
    *  When `forceRefresh` is true, bypass cache and fetch a new token (used on 401 retry). */
   resolveCredentials?: (opts?: {
@@ -126,17 +136,19 @@ export interface AgentLoopOptions {
     /** Access token the provider just rejected, so the refresh can adopt a
      *  newer token another process already wrote instead of minting one. */
     rejectedToken?: string;
-  }) => Promise<{ apiKey: string; accountId?: string; projectId?: string }>;
+  }) => Promise<{ apiKey: string; accountId?: string }>;
   transformContext?: (
     messages: Message[],
     options: TransformContextOptions,
   ) => Message[] | Promise<Message[]>;
+  /** Claude Code settings when this run goes through a Claude subscription, else null. */
+  resolveClaudeCode?: () => Promise<ClaudeCodeProcess | null>;
   /** Polled mid-loop when the agent appears stuck (repeated failures / calls /
    *  edits, or degenerate output). Return a user message to break the loop. */
   getLoopBreakMessage?: (stats: LoopBreakStats, stage: 1 | 2) => Message | null;
   /** Polled mid-loop after a compaction reduced the context. Return a user
    *  message that re-pins the original request. */
-  getRegroundingMessage?: (originalRequest: string) => Message | null;
+  getRegroundingMessage?: (originalRequest: string, decisions: string[]) => Message | null;
 }
 
 export type ActivityPhase = "waiting" | "thinking" | "generating" | "tools" | "retrying" | "idle";
@@ -310,6 +322,10 @@ export function useAgentLoop(
   /** Access token most recently handed to the provider, so a 401 retry can name
    *  the token that was actually rejected. */
   const lastResolvedApiKey = useRef<string | undefined>(undefined);
+  // Claude subscription route: the Claude Code session to resume, and who to
+  // wake when a queued message can steer the live run.
+  const claudeCodeSessionRef = useRef<ClaudeCodeSessionState | null>(null);
+  const steeringListenersRef = useRef(new Set<() => void>());
   const toolsUsedRef = useRef<Set<string>>(new Set());
   const toolCountsRef = useRef<Map<string, number>>(new Map());
   // ── Loop-breaker tracking ──
@@ -336,6 +352,8 @@ export function useAgentLoop(
   // re-grounding hook re-pins; reading it post-compaction would re-inject the
   // summary itself.
   const originalRequestRef = useRef("");
+  // The user's own ask_user answers this run; they scope the pinned request.
+  const userDecisionsRef = useRef<string[]>([]);
   const phaseRef = useRef<ActivityPhase>("idle");
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingAccumRef = useRef(0);
@@ -402,6 +420,7 @@ export function useAgentLoop(
   const queueMessage = useCallback((content: UserContent, text?: string) => {
     queueRef.current.push({ content, text: text ?? textFromUserContent(content) });
     setQueuedCount(queueRef.current.length);
+    for (const listener of [...steeringListenersRef.current]) listener();
   }, []);
 
   const clearQueue = useCallback(() => {
@@ -422,6 +441,47 @@ export function useAgentLoop(
 
   const run = useCallback(
     async (userContent: UserContent) => {
+      /** Claude subscription route: Claude Code drives the loop (and its own compaction). */
+      const runClaudeCode = async function* (process: ClaudeCodeProcess, base: AgentOptions) {
+        const history = messages.current;
+        const resume = claudeCodeResumeId(claudeCodeSessionRef.current, history);
+        let sessionId = resume;
+        try {
+          return yield* claudeCodeLoop(history, {
+            ...base,
+            transformContext: undefined,
+            resolveCredentials: undefined,
+            maxToolResultChars: resolveSessionToolResultCharLimit(
+              options.model,
+              options.provider,
+              undefined,
+            ),
+            transformToolResult: flagUntrustedToolResult,
+            onSteeringAvailable: (listener) => {
+              steeringListenersRef.current.add(listener);
+              return () => steeringListenersRef.current.delete(listener);
+            },
+            claudeCode: {
+              ...process,
+              maxSeedChars: CLAUDE_CODE_SEED_CHARS,
+              ...(resume ? { resume } : {}),
+              onSessionId: (id) => {
+                sessionId = id;
+              },
+            },
+          });
+        } finally {
+          if (sessionId) {
+            const seen = history.filter((m) => m.role !== "system");
+            claudeCodeSessionRef.current = {
+              sessionId,
+              messageCount: seen.length,
+              anchor: seen.at(-1),
+            };
+          }
+        }
+      };
+
       /** Run a single user message through the agent loop. Returns true if aborted. */
       const runSingle = async (
         content: UserContent,
@@ -561,19 +621,19 @@ export function useAgentLoop(
         // ground truth — the task actually being executed — not the first
         // message of a long session (which may itself already be a summary).
         originalRequestRef.current = userContentText(content);
+        userDecisionsRef.current = [];
 
         try {
           // Resolve fresh credentials (handles OAuth token refresh)
           const { resolveCredentials, transformContext } = options;
+          const claudeCode = (await options.resolveClaudeCode?.()) ?? null;
           let apiKey = options.apiKey;
           let accountId = options.accountId;
-          let projectId = options.projectId;
           const credsStart = Date.now();
-          if (resolveCredentials) {
+          if (resolveCredentials && !claudeCode) {
             const creds = await resolveCredentials(credentialOpts);
             apiKey = creds.apiKey;
             accountId = creds.accountId;
-            projectId = creds.projectId;
           }
           lastResolvedApiKey.current = apiKey;
           log("INFO", "ui", "creds_resolved", {
@@ -582,26 +642,10 @@ export function useAgentLoop(
             resolved: options.resolveCredentials ? "yes" : "no",
           });
 
-          const uaStart = Date.now();
-          const userAgent =
-            options.provider === "anthropic" ? await getClaudeCliUserAgent() : undefined;
-          // Kimi For Coding gates the managed endpoint on coding-agent identity
-          // headers; attach them only when the Kimi OAuth token is in use.
-          const defaultHeaders =
-            options.provider === "moonshot" && isKimiCodingEndpoint(options.baseUrl)
-              ? kimiCodingHeaders()
-              : undefined;
-          if (options.provider === "anthropic") {
-            log("INFO", "ui", "useragent_resolved", {
-              ms: String(Date.now() - uaStart),
-              sinceRunStartMs: String(Date.now() - runStartRef.current),
-            });
-          }
-
           log("INFO", "ui", "agent_loop_invoke", {
             sinceRunStartMs: String(Date.now() - runStartRef.current),
           });
-          const generator = agentLoop(messages.current, {
+          const agentOptions: AgentOptions = {
             provider: options.provider,
             model: options.model,
             tools: options.tools,
@@ -626,7 +670,6 @@ export function useAgentLoop(
               : {}),
             baseUrl: options.baseUrl,
             accountId,
-            projectId,
             // Aggregate per-turn budget across parallel tool results — same
             // fan-out guard the AgentSession applies (see agent-session.ts).
             maxTurnToolResultChars: resolveSessionTurnToolResultCharLimit(
@@ -635,8 +678,6 @@ export function useAgentLoop(
               accountId,
             ),
             signal: ac.signal,
-            userAgent,
-            defaultHeaders,
             // Wrap transformContext to flag when a compaction actually shrank
             // the context — the re-grounding hook keys off this.
             transformContext: transformContext
@@ -644,6 +685,8 @@ export function useAgentLoop(
                   const result = await transformContext(msgs, opts);
                   if (result !== msgs && result.length < msgs.length) {
                     compactionOccurredRef.current = true;
+                    // Each compaction is its own drift point: re-arm the note.
+                    regroundingInjectedRef.current = false;
                   }
                   return result;
                 }
@@ -709,6 +752,7 @@ export function useAgentLoop(
               ) {
                 const regroundingMessage = options.getRegroundingMessage(
                   originalRequestRef.current,
+                  userDecisionsRef.current,
                 );
                 if (regroundingMessage) {
                   regroundingInjectedRef.current = true;
@@ -728,7 +772,10 @@ export function useAgentLoop(
             // clearToolUses disabled — causes model to output unsolicited context
             // summaries ("KEY CONTEXT TO REMEMBER") when it sees gaps from stripped
             // tool blocks. Normal client-side compaction handles context management.
-          });
+          };
+          const generator = claudeCode
+            ? runClaudeCode(claudeCode, agentOptions)
+            : agentLoop(messages.current, agentOptions);
 
           log("INFO", "ui", "iter_start", {
             sinceRunStartMs: String(Date.now() - runStartRef.current),
@@ -866,6 +913,12 @@ export function useAgentLoop(
                   event.details,
                   tc?.args,
                 );
+                if (toolName === "ask_user" && !event.isError) {
+                  userDecisionsRef.current = recordUserDecision(
+                    userDecisionsRef.current,
+                    event.result,
+                  );
+                }
                 // ── Loop-breaker signals ──
                 if (event.isError) {
                   consecutiveFailuresRef.current += 1;

@@ -522,11 +522,6 @@
   background: var(--surface-3);
   text-decoration: none;
 }
-/* The tool-panel chevron beside Stop: the panel is a single floating line
-   now, so there's nothing to fold. */
-.deck .statusrow-tools-toggle {
-  display: none;
-}
 .deck-flag {
   flex: none;
   margin-right: var(--space-6);
@@ -747,6 +742,9 @@
 .deck-note[data-paid] {
   color: var(--warning);
 }
+.deck-note a {
+  color: var(--primary);
+}
 .paid-confirm .deck-note + .deck-note {
   padding-top: 0;
 }
@@ -820,25 +818,6 @@
 }
 .deck-prow + .deck-prow {
   border-top: 1px dashed var(--border);
-}
-/* A row whose readouts all came back empty (no health score yet, no rank)
-   would be a label on its own: drop it. */
-.deck-prow:has(> .deck-pl:only-child) {
-  display: none;
-}
-.deck-pl {
-  flex: none;
-  width: 44px;
-  color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.deck-pv {
-  color: var(--text);
-  font-size: var(--fs-base);
-  font-weight: 600;
 }
 .deck-pm {
   min-width: 0;
@@ -1168,7 +1147,7 @@
   border-top: 1px dashed var(--border-strong);
 }
 /* Play/pause is a key like every other: same size, corner and raised edge.
-   Its cobalt fill is what marks it as the main control. */
+   Its accent fill is what marks it as the main control. */
 .player .key-icon {
   flex: none;
   width: 30px;
@@ -1247,6 +1226,10 @@
   overscroll-behavior: contain;
   padding: var(--tool-pad-top) var(--tool-pad-x);
   scrollbar-width: thin;
+}
+.tool-body.fit {
+  height: auto;
+  max-height: min(52vh, 460px);
 }
 .tool-body > .settings-panel {
   min-height: 100%;
@@ -1570,14 +1553,6 @@
   --well-shadow: var(--night-well-shadow);
   color: var(--text);
 }
-/* The logo's moving highlight is a dark-scene effect; on a light page it read
-   as a grey smear, so the light theme gets the letters solid. */
-:root[data-theme="light"] .ascii-logo-glitch {
-  background: none;
-  -webkit-text-fill-color: currentColor;
-  animation-name: none, gg-glitch-shake;
-}
-
 /* ── Git panel (the branch key) ── */
 .git-tabs {
   flex-wrap: wrap;
@@ -1670,6 +1645,56 @@
 .git-more {
   grid-template-columns: 1fr;
   color: var(--primary);
+}
+/* Branch picker: the filter doubles as the new-branch name, so it sits above
+   the list in the list's own type size. */
+.branch-picker .branch-filter {
+  font-size: var(--fs-sm);
+  padding: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-4);
+}
+.branch-picker .deck-note {
+  margin-bottom: var(--space-4);
+}
+.git-panel .branch-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.git-panel .branch-row:disabled {
+  cursor: default;
+}
+.git-panel .branch-row:disabled:hover {
+  background: transparent;
+}
+.branch-placement {
+  border: 0;
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.branch-placement legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+}
+.branch-placement .modal-radio {
+  font-size: var(--fs-sm);
+  line-height: 1.3;
+}
+.branch-placement .branch-setup {
+  margin: var(--space-2) 0 0;
+}
+.branch-placement code {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+}
+.git-panel .branch-row:not(:disabled):active {
+  background: rgb(var(--ink-rgb) / 0.08);
+}
+.git-panel .branch-row:disabled:not([aria-current]) {
+  color: var(--text-muted);
+}
+.git-panel .branch-row[aria-current] .git-meta {
+  color: var(--text-secondary);
 }
 
 /* White provider marks (OpenAI, xAI, Moonshot) turn near-black on the light
