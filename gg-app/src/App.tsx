@@ -15,7 +15,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { theme } from "./theme";
 import { toggleMentorPrefix } from "./mentor";
 import { CODER_NAME, GOALS_NAME, MENTOR_HANDLE, MENTOR_NAME } from "./brand";
-import { wrapMaxGas } from "./max-gas";
 import { activeChatErrorId, readChatError } from "./chat-error";
 import { showScreen } from "./view-transition";
 import {
@@ -2529,9 +2528,14 @@ function App(): React.ReactElement {
       setMention(null);
       setMentionedPaths([]);
       setEnhancement(null);
-      void sendKenPrompt(maxGasOn ? wrapMaxGas(question) : question, attachments.map(toWire)).catch(
-        (e: unknown) => restoreFailedSend(kenFailed, e),
-      );
+      const wire = attachments.map(toWire);
+      // The Max Gas brief is ~9 KB of text, so it loads on use, not with every window.
+      const kenPrompt = maxGasOn
+        ? import("./max-gas").then((m) => m.wrapMaxGas(question))
+        : Promise.resolve(question);
+      void kenPrompt
+        .then((prompt) => sendKenPrompt(prompt, wire))
+        .catch((e: unknown) => restoreFailedSend(kenFailed, e));
       return;
     }
 
