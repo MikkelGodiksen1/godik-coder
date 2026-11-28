@@ -55,12 +55,22 @@ import { loadWorkspaceCustomCommands, type CustomCommand } from "./custom-comman
 import { expandPromptCommand } from "./prompt-command-expansion.js";
 import { SettingsManager } from "./settings-manager.js";
 import { AuthStorage } from "./auth-storage.js";
-import { dualAuthProvider } from "@kenkaiiii/gg-core";
-import { getClaudeCliUserAgent } from "./claude-code-version.js";
-import { kimiCodingHeaders, isKimiCodingEndpoint } from "./oauth/kimi.js";
-import { isGrokCliEndpoint } from "./oauth/xai.js";
+import { apiKeyStorageKeys, claudeCodeConfigDir, dualAuthProvider } from "@kenkaiiii/gg-core";
+import {
+  claudeCodeTranscriptExists,
+  holdClaudeCodeTranscript,
+  pruneClaudeCodeTranscriptsOnce,
+} from "./claude-code/transcripts.js";
+import {
+  runSideWebSearch,
+  runSideWebSearchViaClaudeCode,
+  SIDE_SEARCH_MODEL,
+  type SideSearchRequest,
+  type SideSearchResult,
+} from "../tools/side-web-search.js";
 import {
   SessionManager,
+  processIsAlive,
   type MessageEntry,
   type BranchInfo,
   type CustomEntry,
@@ -104,6 +114,7 @@ import {
 import { partitionToolsByTier } from "../tools/tool-tiers.js";
 import type { BackgroundProcess } from "./process-manager.js";
 import type { DebugManager } from "../tools/debug.js";
+import type { BrowserManager } from "../tools/browser.js";
 import { buildProcessCompletionFollowUp, mergeCompletionGateFollowUps } from "./process-gate.js";
 import { PLAN_SUBMISSION_NUDGE, shouldNudgePlanSubmission } from "./plan-submission-gate.js";
 import {
@@ -113,13 +124,9 @@ import {
   type SubAgentSnapshot,
 } from "./subagent-manager.js";
 import { applyAsyncSubagentPolicy } from "./subagent-policy.js";
-import {
-  resolveResponsesLite,
-  resolveStrictTools,
-  type CodexShapeSetting,
-} from "./codex-request-shape.js";
+import { resolveStrictTools, type CodexShapeSetting } from "./codex-request-shape.js";
 import { subAgentDescription } from "../tools/subagent.js";
-import { getAllMcpServers } from "./mcp/index.js";
+import { getAllMcpServers, usesZaiMcpServers } from "./mcp/index.js";
 import type { MCPElicitHandler } from "./mcp/index.js";
 import type { MCPServerConfig } from "./mcp/types.js";
 import {
@@ -140,7 +147,12 @@ import {
 } from "./internal-diagnostics.js";
 import { log } from "./logger.js";
 import { CacheDiagnostics } from "./cache-diagnostics.js";
-import { assessCacheExpiry, resolveCacheTtl, type CacheExpiryStatus } from "./cache-expiry.js";
+import {
+  assessCacheExpiry,
+  CLAUDE_CODE_CACHE_TTL,
+  resolveCacheTtl,
+  type CacheExpiryStatus,
+} from "./cache-expiry.js";
 import {
   setEstimatorModel,
   calibrateEstimatorFromUsage,
@@ -161,12 +173,32 @@ import {
   pruneMinimumTokens,
   pruneStaleToolResults,
   shouldPruneToolResults,
+  stablePrefixEnd,
 } from "./compaction/tool-result-pruner.js";
 import { discoverAgents, type AgentDefinition } from "./agents.js";
 import { enhancePrompt, type EnhanceResult } from "../utils/prompt-enhancer.js";
+import { assistantText, renderTranscript } from "./claude-code/events.js";
+import { ClaudeCodeLiveSession, systemPrompt } from "./claude-code/live-session.js";
+import {
+  CLAUDE_CODE_SEED_CHARS,
+  CLAUDE_CODE_SESSION_KIND,
+  claudeCodeResumeId,
+  claudeCodeSessionEntryData,
+  parseClaudeCodeSessionState,
+  type ClaudeCodeSessionState,
+} from "./claude-code/session-sync.js";
+import {
+  claudeCodeComplete,
+  resolveClaudeCodeProcess,
+  type ClaudeCodeProcess,
+} from "./claude-code/complete.js";
 import { detectLanguages, detectProjectStack, type LanguageId } from "./language-detector.js";
 import { buildLoopBreakMessage } from "./loop-breaker.js";
-import { buildRegroundingMessage, requestTextForRegrounding } from "./regrounding.js";
+import {
+  buildRegroundingMessage,
+  recordUserDecision,
+  requestTextForRegrounding,
+} from "./regrounding.js";
 import {
   buildSemanticLoopJudgePrompt,
   buildSemanticLoopMessage,
@@ -186,6 +218,11 @@ import {
 } from "./steering.js";
 import { AgentNotificationQueue } from "./agent-notifications.js";
 import { VerificationGate, VERIFICATION_STATE_KIND } from "./verification-gate.js";
+import {
+  CHECKOUT_RECORD_KIND,
+  latestCheckoutRecord,
+  type CheckoutRecord,
+} from "./checkout-record.js";
 import type { VerificationEvidence } from "./verification-evidence.js";
 
 import { findUserSessionPrompt, getUserSessionPrompt } from "./session-preview.js";
@@ -271,6 +308,16 @@ export class PaidModelConfirmationError extends Error {
 /** A chat attachment (image / video / other file) prepared for the model. The
  *  raw base64 `data` rides native blocks; `path` (when persisted to disk) lets
  *  the agent's tools open the file directly. */
+/** What applying one MCP config change did in a session. */
+export interface McpServerChange {
+  name: string;
+  removed: boolean;
+  connected: boolean;
+  toolCount: number;
+  error?: string;
+  requiresAuth?: boolean;
+}
+
 export interface SessionAttachment {
   kind: "image" | "video" | "file";
   mediaType: string;
@@ -292,6 +339,12 @@ export interface AgentSessionOptions {
   model: string;
   cwd: string;
   baseUrl?: string;
+  /**
+   * Who else works in the git checkout rooted at a path: other app windows, or
+   * a worker's parent agent. Lets the bash tool refuse a branch switch that
+   * would move them too (core/shared-checkout-guard.ts). Unset in a lone CLI.
+   */
+  getCheckoutSharers?: (root: string) => Promise<string | null>;
   /** Replaces the whole system prompt — nothing else is rendered. */
   systemPrompt?: string;
   /**
@@ -327,6 +380,12 @@ export interface AgentSessionOptions {
    */
   maxTurnExtensions?: number;
   thinkingLevel?: ThinkingLevel;
+  /**
+   * Whether Claude Code sessions return a readable summary of the model's
+   * thinking ("summarized") or none ("omitted", Claude Code's default). For
+   * hosts that show reasoning; GG Coder's own UI doesn't.
+   */
+  thinkingDisplay?: "summarized" | "omitted";
   signal?: AbortSignal;
   /** Prefix used for provider prompt-cache routing keys. */
   promptCacheKeyPrefix?: string;
@@ -480,6 +539,8 @@ export interface AgentSessionOptions {
    * its skills stay invisible to every other mode, and vice versa.
    */
   skills?: readonly Skill[];
+  /** Skills the caller's own discovery refused, shown alongside `skills`. */
+  blockedSkills?: readonly BlockedSkill[];
   /**
    * Background check of the project's lockfiles for packages flagged as
    * malware after install. Default on, except under vitest.
@@ -745,9 +806,15 @@ export class AgentSession {
   private deferredCompactionPending = false;
   /** Latest provider count, anchored to the assistant response it measured. */
   private providerContext: { usage: Usage; anchor: Message } | null = null;
+  /** Where the last prune made history stable; becomes the cache anchor on the next step. */
+  private pendingCacheAnchor: Message | null = null;
+  /** The message currently carrying `cacheAnchor` (see applyPendingCacheAnchor). */
+  private cacheAnchored: Message | null = null;
   /** See {@link toolDefinitionChars}. */
   private toolCharsCache: { count: number; chars: number } | null = null;
   private originalRequest = "";
+  /** The user's own ask_user answers this run; they scope the pinned request. */
+  private runUserDecisions: string[] = [];
   // Messages queued by the user while a run is in flight. Drained at the
   // mid-loop steering boundary (user steering wins over the hooks), mirroring
   // the TUI's getSteeringMessages. Each entry carries its own attachments so a
@@ -763,8 +830,14 @@ export class AgentSession {
     id: string;
     text: string;
     attachments: SessionAttachment[];
+    answeredAsk?: boolean;
     kenSent?: true;
   }> = [];
+  // Steering whose text the model already read in an ask_user result.
+  private askAnswerSteering = new WeakSet<Message>();
+  // Taken into the run but not yet in the transcript. Claude Code takes queued
+  // messages at once but reads them at its next turn, so they still show as queued.
+  private deliveringQueue: Array<{ id: string; text: string; content: unknown }> = [];
   private queueSeq = 0;
   /** Monotonic count of human-originated prompts; idle-wake budgets reset on it. */
   private humanPromptSeq = 0;
@@ -773,6 +846,7 @@ export class AgentSession {
   private processManager?: ProcessManager;
   private lspManager?: LspManager;
   private debugManager?: DebugManager;
+  private browserManager?: BrowserManager;
   private subAgentManager?: SubAgentManager;
   /**
    * Out-of-band push notifications (finished children, background-process
@@ -810,9 +884,12 @@ export class AgentSession {
    *  transport-specific windows (e.g. OpenAI Codex OAuth's smaller window)
    *  without re-resolving credentials on every poll. */
   private lastAccountId?: string;
+  /** The branch and checkout this conversation is on (core/checkout-record.ts). */
+  private checkoutRecord: CheckoutRecord | null = null;
   private baseUrl?: string;
   private maxTokens: number;
   private thinkingLevel?: ThinkingLevel;
+  private readonly thinkingDisplay?: "summarized" | "omitted";
   private customSystemPrompt?: string;
   /** Sub-agent definition body composed into the standard prompt scaffolding. */
   private agentPrompt?: string;
@@ -827,9 +904,9 @@ export class AgentSession {
   /** Latest plan notice appended — re-announced if compaction drops it. */
   private lastPlanNotice: Message | null = null;
   /**
-   * Project languages whose style packs and verify commands are in the
-   * standard prompt. Only ever grows within a session (same policy as the
-   * terminal UI): a pack disappearing mid-task would rewrite the cached prefix
+   * Project languages whose verify commands are in the standard prompt.
+   * Only ever grows within a session (same policy as the terminal UI): a
+   * section disappearing mid-task would rewrite the cached prefix
    * for no benefit.
    */
   private activeLanguages = new Set<LanguageId>();
@@ -880,6 +957,8 @@ export class AgentSession {
    */
   /** Commands the user ran themselves, held until their next message. */
   private pendingUserShell: Array<{ runId: string; text: string }> = [];
+  /** MCP servers the user added or removed mid-session, not yet told to the model. */
+  private pendingMcpNotices: string[] = [];
 
   private persistedTranscriptCount(): number {
     return this.messages.slice(0, this.lastPersistedIndex).filter((m) => m.role !== "system")
@@ -903,6 +982,7 @@ export class AgentSession {
     this.baseUrl = options.baseUrl;
     this.maxTokens = this.resolveMaxTokens(options.model);
     this.thinkingLevel = options.thinkingLevel;
+    this.thinkingDisplay = options.thinkingDisplay;
     this.customSystemPrompt = options.systemPrompt;
     this.agentPrompt = options.agentPrompt;
   }
@@ -939,12 +1019,6 @@ export class AgentSession {
   async initialize(): Promise<void> {
     // Set model for accurate token estimation
     setEstimatorModel(this.model);
-
-    // The Anthropic transport needs the current Claude Code version for its
-    // User-Agent before the first request. Without a fresh on-disk cache that
-    // is an npm round-trip (~0.3–3s) on the user's first prompt; start it now
-    // so it overlaps session setup and the user's typing instead.
-    if (this.provider === "anthropic") void getClaudeCliUserAgent().catch(() => {});
     // The prompt's file list is a `git ls-files` (~30 ms on a mid-size repo)
     // that nothing before buildBasePrompt depends on: start it now so it runs
     // alongside settings/auth/skills/tools instead of after them.
@@ -987,6 +1061,7 @@ export class AgentSession {
     }
     if (this.opts.skills) {
       this.skills = [...this.opts.skills];
+      this.blockedSkills = [...(this.opts.blockedSkills ?? [])];
     } else if (projectCustomization) {
       const discovery = await discoverSkillsWithBlocked({
         globalSkillsDir: paths.skillsDir,
@@ -1019,6 +1094,7 @@ export class AgentSession {
       recordBashReads,
       lspManager,
       debugManager,
+      browserManager,
       subAgentManager,
     } = await createTools(this.cwd, {
       agents,
@@ -1037,6 +1113,7 @@ export class AgentSession {
       }),
       getPackageCooldownDays: () => this.settingsManager.get("packageCooldownDays"),
       getBashPath: () => this.settingsManager.get("bashPath"),
+      getCheckoutSharers: this.opts.getCheckoutSharers,
       getNetworkPolicy: () => ({
         mode: this.settingsManager.get("networkMode"),
         allow: this.settingsManager.get("networkAllow"),
@@ -1055,6 +1132,7 @@ export class AgentSession {
         allowUnixSockets: this.settingsManager.get("sandboxAllowUnixSockets"),
       }),
       getUseExternalGrep: () => this.settingsManager.get("grepUseRipgrep"),
+      sideWebSearch: (request) => this.runSideWebSearch(request),
       authStorage: this.authStorage,
       onFileMutated: (filePath) => {
         const relative = path.relative(this.cwd, filePath) || path.basename(filePath);
@@ -1136,7 +1214,7 @@ export class AgentSession {
         this.tools = core;
         this.deferredBuiltinToolNames = deferred.map((t) => t.name);
         this.deferredToolCatalog = [...deferred];
-        this.mcp.addDeferred(deferred);
+        this.mcp.addDeferred(deferred, { builtin: true });
       }
     }
     this.rebuildReadTool = rebuildReadTool;
@@ -1145,6 +1223,7 @@ export class AgentSession {
     this.processManager = processManager;
     this.lspManager = lspManager;
     this.debugManager = debugManager;
+    this.browserManager = browserManager;
     this.subAgentManager = subAgentManager;
     this.bindManagerCancellation(this.opts.signal);
 
@@ -1228,6 +1307,7 @@ export class AgentSession {
             message: error instanceof Error ? error.message : String(error),
           });
         });
+      void pruneClaudeCodeTranscriptsOnce(claudeCodeConfigDir());
     }
     // GG Coder owns its command registry. Other agents start with an isolated
     // empty registry and can register their own commands in their own file.
@@ -1336,9 +1416,11 @@ export class AgentSession {
     if (this.opts.allowedTools && (!mcpWhitelist || mcpWhitelist.length === 0)) return;
     try {
       let apiKey: string | undefined;
-      if (this.provider === "glm") {
+      if (usesZaiMcpServers(this.provider, this.model)) {
         try {
-          const glmCreds = await this.authStorage.resolveCredentials("glm");
+          const glmCreds = await this.authStorage.resolveCredentials("glm", {
+            storageKeys: apiKeyStorageKeys("glm"),
+          });
           apiKey = glmCreds.accessToken;
         } catch {
           // GLM not configured — skip Z.AI MCP servers
@@ -1360,7 +1442,9 @@ export class AgentSession {
       // capabilities that genuinely exist — a wrong answer, not a slow one.
       await this.seedMcpCatalogFromCache(servers);
 
-      const connected = await mcpManager.connectAll(servers);
+      const results = await mcpManager.connectAllDetailed(servers);
+      this.mcp.recordServers(servers, results);
+      const connected = results.flatMap((r) => r.tools);
       // Defense-in-depth: even from a whitelisted server, only push tools that
       // pass the allow-list (no-op when there's no allow-list).
       const mcpTools = this.opts.allowedTools
@@ -1388,6 +1472,89 @@ export class AgentSession {
         `MCP initialization failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  /**
+   * The user added, changed or removed one MCP server mid-session: connect,
+   * reconnect or drop just that server, without a restart. `config` is its
+   * current effective config, or undefined when it is gone (or not allowed).
+   *
+   * Append-only for the prompt cache: new tools go into the tool_search
+   * catalog (or are appended when deferral is off), and the model learns about
+   * the change from a hidden note with the next message, never from a
+   * re-rendered system prompt. Returns null when nothing changed here.
+   */
+  async applyMcpServerChange(
+    name: string,
+    config: MCPServerConfig | undefined,
+  ): Promise<McpServerChange | null> {
+    const manager = this.mcp.manager;
+    if (!manager) return null;
+    const whitelist = this.opts.allowedMcpServers;
+    if (this.opts.allowedTools && !whitelist?.includes(name)) return null;
+    const wanted = config && config.enabled !== false ? config : undefined;
+    const previous = this.mcp.serverState(name);
+    // Same config still connected: nothing to do. Same config that failed
+    // (e.g. before an OAuth sign-in) is retried.
+    if (wanted && previous?.ok && previous.config === JSON.stringify(wanted)) return null;
+    if (!wanted && !previous) return null;
+
+    if (previous) {
+      await manager.disconnect(name);
+      this.mcp.removeServer(name);
+    }
+    if (!wanted) {
+      this.pendingMcpNotices.push(
+        `- MCP server "${name}" was removed by the user. Its mcp__${name}__* tools no longer work; don't call them.`,
+      );
+      log("INFO", "mcp", `Removed MCP server "${name}" mid-session`);
+      return { name, removed: true, connected: false, toolCount: 0 };
+    }
+
+    const [result] = await manager.connectAllDetailed([wanted]);
+    const ok = result?.ok ?? false;
+    this.mcp.recordServers([wanted], result ? [result] : []);
+    const tools = (result?.tools ?? []).filter(
+      (t) => !this.opts.allowedTools || this.isToolAllowed(t.name),
+    );
+    this.addMcpTools(tools);
+    if (ok) {
+      const deferred = !this.opts.allowedTools && this.settingsManager.get("deferredMcpTools");
+      const names = tools.map((t) => t.name);
+      const shown = names.slice(0, 20).join(", ") + (names.length > 20 ? ", …" : "");
+      this.pendingMcpNotices.push(
+        `- The user connected MCP server "${name}" with ${tools.length} tool${tools.length === 1 ? "" : "s"}` +
+          (names.length > 0 ? `: ${shown}.` : ".") +
+          (deferred
+            ? " Load them with tool_search (e.g. by capability or the server name) when they help."
+            : " They are in your tool list now."),
+      );
+    }
+    log("INFO", "mcp", `Applied MCP server "${name}" mid-session`, {
+      ok: String(ok),
+      tools: String(tools.length),
+    });
+    return {
+      name,
+      removed: false,
+      connected: ok,
+      toolCount: tools.length,
+      ...(result?.error ? { error: result.error } : {}),
+      ...(result?.requiresAuth ? { requiresAuth: true } : {}),
+    };
+  }
+
+  private takeMcpNotice(): Message | null {
+    if (this.pendingMcpNotices.length === 0) return null;
+    const lines = this.pendingMcpNotices.splice(0);
+    return {
+      role: "user",
+      provenance: { source: "runtime", kind: "notification", visibility: "hidden" },
+      content:
+        "MCP update. The user changed MCP servers during this session:\n" +
+        lines.join("\n") +
+        "\nTrust this over anything earlier that disagrees. Do not restate this note; just proceed.",
+    };
   }
 
   /** Persist `cwd` as a trusted project for project-scope MCP. Called by the
@@ -1442,9 +1609,9 @@ export class AgentSession {
    */
   private nativeWebSearchOn(): boolean {
     if (this.provider !== "anthropic") return true;
-    if (!this.deferredBuiltinToolNames.includes("web_search")) return true;
-    if (this.tools.some((t) => t.name === "web_search")) return true;
-    // A restored, branched or compacted conversation can already hold native
+    // Anthropic search runs inside the client web_search tool as a side
+    // request (runSideWebSearch): its result pages cost 11–20k cache-write
+    // tokens each in the main context. A restored, branched or compacted conversation can already hold native
     // `web_search` blocks from when the tool was attached. Anthropic rejects
     // any request whose history references a server tool that is not declared
     // (400 "`server_tool_use` block references `web_search`…"), so the history
@@ -1461,7 +1628,7 @@ export class AgentSession {
    * one discovery turn, a false hit only the ~2.5k-token schema.
    */
   private attachWebSearchIfAsked(content: unknown): void {
-    if (this.provider !== "anthropic" || this.nativeWebSearchOn()) return;
+    if (this.provider !== "anthropic" || this.tools.some((t) => t.name === "web_search")) return;
     const text =
       typeof content === "string"
         ? content
@@ -1475,6 +1642,299 @@ export class AgentSession {
     if (WEB_INTENT.test(text)) this.promoteDeferredBuiltin("web_search");
   }
 
+  private async runSideWebSearch(request: SideSearchRequest): Promise<SideSearchResult | null> {
+    if (this.provider !== "anthropic") return null;
+    const claudeCode = await this.claudeCodeProcess();
+    if (claudeCode) return await runSideWebSearchViaClaudeCode(request, claudeCode);
+    const creds = await this.authStorage.resolveCredentials("anthropic", {
+      storageKeys: getAuthStorageKeys("anthropic", SIDE_SEARCH_MODEL),
+    });
+    return await runSideWebSearch(request, {
+      apiKey: creds.accessToken,
+      baseUrl: this.baseUrl ?? creds.baseUrl,
+    });
+  }
+
+  // No creds = Claude subscription route; compact() then summarizes through Claude Code.
+  private async maybeCompactPreRun(creds?: {
+    accessToken: string;
+    accountId?: string;
+    baseUrl?: string;
+  }): Promise<void> {
+    if (this.settingsManager.get("autoCompact") && Date.now() >= this.compactionRetryAfter) {
+      // A post-turn compaction may still be running in the background. Let it
+      // settle first: it usually already compacted this history, so the
+      // decision below turns into a no-op instead of duplicate work.
+      if (this.postTurnCompaction) await this.postTurnCompaction;
+      const contextWindow = getContextWindow(this.model, {
+        provider: this.provider,
+        accountId: creds?.accountId,
+      });
+      const policy = resolveCompactionPolicy({
+        provider: this.provider,
+        model: this.model,
+        contextWindow,
+        threshold: this.settingsManager.get("compactThreshold"),
+        compactAtTokens: this.settingsManager.get("compactAtTokens"),
+        accountId: creds?.accountId,
+        approvedPlanPath: this.approvedPlanPath,
+      });
+      const activeTokens = this.idleActiveContextTokens();
+      log("INFO", "compaction", "Pre-run compaction decision", {
+        provider: this.provider,
+        model: this.model,
+        transport: this.compactionTransport(creds),
+        contextWindow: String(contextWindow),
+        activeTokens: activeTokens === undefined ? "estimated" : String(activeTokens),
+        triggerLimit: String(policy.targetTokens),
+      });
+      if (
+        shouldCompact(
+          this.messages,
+          contextWindow,
+          policy.threshold,
+          activeTokens,
+          policy.targetTokens,
+        )
+      ) {
+        try {
+          await this.compact(creds, "automatic");
+          if (this.lastCompactionCompacted) {
+            this.markCompacted();
+            this.compactionRetryAfter = 0;
+          } else {
+            this.compactionRetryAfter = Date.now() + 30_000;
+          }
+        } catch (error) {
+          this.compactionRetryAfter = Date.now() + 30_000;
+          if (isAbortError(error) || this.opts.signal?.aborted) throw error;
+          log(
+            "WARN",
+            "compaction",
+            `Pre-run compaction failed; cooling down for 30s: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+  }
+
+  private compactionTransport(creds?: { accountId?: string }): string {
+    if (!creds) return "claude_code";
+    return this.provider === "openai" && creds.accountId ? "codex_oauth" : "public_api";
+  }
+
+  /** One run on the Claude subscription route: Claude Code drives the loop with our prompt and tools. */
+  private async runClaudeCodeLoop(
+    process: ClaudeCodeProcess,
+    options: PromptRunOptions,
+  ): Promise<void> {
+    let loopMessages = await this.prepareDynamicContext();
+    let resume = claudeCodeResumeId(this.claudeCodeSession, loopMessages);
+    // Claude Code fails a resume whose transcript is gone (retention pass, or
+    // removed by hand); our history can seed a fresh session instead.
+    if (
+      resume &&
+      !(await claudeCodeTranscriptExists(
+        process.env.CLAUDE_CONFIG_DIR ?? claudeCodeConfigDir(),
+        resume,
+      ))
+    ) {
+      log("INFO", "claude-code", "Transcript missing; seeding a fresh session from history");
+      resume = undefined;
+    }
+    // A fresh Claude Code session gets our history as text; summarize it first
+    // when it would not fit.
+    if (
+      !resume &&
+      renderTranscript(loopMessages, Number.MAX_SAFE_INTEGER).length > CLAUDE_CODE_SEED_CHARS
+    ) {
+      try {
+        await this.compact(undefined, "automatic");
+      } catch (error) {
+        if (isAbortError(error) || this.opts.signal?.aborted) throw error;
+        log("WARN", "compaction", "Summary before seeding Claude Code failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      loopMessages = await this.prepareDynamicContext();
+    }
+    let sessionId = resume;
+    const title = this.sessionPreview?.trim().slice(0, 80);
+    const thinking =
+      this.planModeRef.current || options.capThinking
+        ? clampThinkingForPlanMode(this.thinkingLevel)
+        : this.thinkingLevel;
+    const live = await this.claudeCodeLiveFor(process, loopMessages, resume, thinking, options);
+    const generator = live.run(loopMessages, {
+      provider: this.provider,
+      model: this.model,
+      tools: options.disableTools ? [] : this.tools,
+      maxTurns: this.opts.maxTurns,
+      thinking,
+      signal: this.opts.signal,
+      maxToolResultChars: resolveSessionToolResultCharLimit(this.model, this.provider, undefined),
+      transformToolResult: flagUntrustedToolResult,
+      ...(options.disableTools
+        ? {}
+        : { resolveTool: (name: string) => this.promoteDeferredBuiltin(name) }),
+      getSteeringMessages: () => this.getHookSteeringMessages(),
+      steeringAlreadyRead: (message) => this.askAnswerSteering.has(message),
+      onSteeringAvailable: (listener) => {
+        this.steeringListeners.add(listener);
+        return () => this.steeringListeners.delete(listener);
+      },
+      getFollowUpMessages: () => this.getHookFollowUpMessages(),
+      claudeCode: {
+        ...process,
+        maxSeedChars: CLAUDE_CODE_SEED_CHARS,
+        ...(this.thinkingDisplay ? { thinkingDisplay: this.thinkingDisplay } : {}),
+        ...(resume ? { resume } : {}),
+        ...(title ? { title } : {}),
+        onSessionId: (id) => {
+          sessionId = id;
+        },
+      },
+    });
+
+    this.activeLoopMessages = loopMessages;
+    try {
+      for await (const event of generator) {
+        await this.trackHookEvent(event);
+        // Claude Code sends the requests, so the cache-diagnostics pass never
+        // sees them; without a touch every idle chat read as an expired cache.
+        if (event.type === "turn_end" && event.stopReason !== "error") {
+          this.cacheDiagnostics.noteCacheTouch({
+            at: Date.now(),
+            provider: this.provider,
+            model: this.model,
+            policy: CLAUDE_CODE_CACHE_TTL,
+          });
+        }
+        // Same line names as the public-API route, which logs them from the agent loop.
+        if (event.type === "turn_end") {
+          const cacheRead = event.usage.cacheRead ?? 0;
+          const cacheWrite = event.usage.cacheWrite ?? 0;
+          const promptTokens = event.usage.inputTokens + cacheRead + cacheWrite;
+          log("INFO", "stream", "cache_health", {
+            promptTokens,
+            cacheRead,
+            cacheWrite,
+            ...(promptTokens > 0
+              ? { ratio: Math.round((cacheRead / promptTokens) * 100) / 100 }
+              : {}),
+            ...(event.timing.ttftMs !== undefined ? { ttftMs: event.timing.ttftMs } : {}),
+            providerDurationMs: event.timing.providerDurationMs,
+            outputTokens: event.usage.outputTokens,
+            provider: this.provider,
+            model: this.model,
+            transport: "claude_code",
+          });
+        } else if (event.type === "retry") {
+          log("INFO", "stream", "retry", {
+            reason: event.reason,
+            attempt: event.attempt,
+            maxAttempts: event.maxAttempts,
+            delayMs: event.delayMs,
+            transport: "claude_code",
+          });
+        }
+        this.eventBus.forwardAgentEvent(event);
+      }
+    } finally {
+      // The SDK counts maxTurns per process, so a capped session runs one process per run.
+      if (live !== this.claudeCodeLive?.session) live.close("one-shot");
+      this.activeLoopMessages = null;
+      // A stopped run records unplaced messages without an event.
+      this.settleDeliveredMessages(() => true);
+      this.messages = loopMessages;
+      for (let i = this.lastPersistedIndex; i < this.messages.length; i++) {
+        await this.persistMessage(this.messages[i]);
+      }
+      this.lastPersistedIndex = this.messages.length;
+      if (sessionId) await this.recordClaudeCodeSession(sessionId);
+    }
+  }
+
+  /**
+   * The Claude Code process for this run: the chat's live one when it holds
+   * exactly our history with the same settings, else a new one (the old one is
+   * closed first, so a chat never keeps two).
+   */
+  private async claudeCodeLiveFor(
+    process: ClaudeCodeProcess,
+    messages: readonly Message[],
+    resume: string | undefined,
+    thinking: ThinkingLevel | undefined,
+    options: PromptRunOptions,
+  ): Promise<ClaudeCodeLiveSession> {
+    const hash = (value: unknown) =>
+      crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+    const key: Record<string, string> = {
+      executable: process.executable,
+      cwd: process.cwd,
+      model: this.model,
+      system: hash(systemPrompt(messages, undefined)),
+      thinking: thinking ? "on" : "off",
+      tools: options.disableTools ? "off" : "on",
+    };
+    // Per variable, so a restart log names what moved (names only, never values).
+    for (const [name, value] of Object.entries(process.env)) {
+      // The SDK writes this into the daemon's env on its first query(); it sets it for the child anyway.
+      if (name !== "CLAUDE_AGENT_SDK_VERSION") key[`env:${name}`] = hash(value);
+    }
+    const current = this.claudeCodeLive;
+    const changed = current
+      ? [...new Set([...Object.keys(key), ...Object.keys(current.key)])].filter(
+          (name) => current.key[name] !== key[name],
+        )
+      : [];
+    if (
+      current &&
+      changed.length === 0 &&
+      current.session.alive &&
+      !current.session.busy &&
+      resume !== undefined &&
+      resume === current.session.sessionId &&
+      (await current.session.setEffort(thinking))
+    ) {
+      return current.session;
+    }
+    this.closeClaudeCodeLive(
+      changed.length > 0 ? `changed: ${changed.join(",")}` : "history or effort changed",
+    );
+    const session = new ClaudeCodeLiveSession();
+    if (!this.opts.maxTurns) this.claudeCodeLive = { session, key };
+    return session;
+  }
+
+  private closeClaudeCodeLive(reason: string): void {
+    this.claudeCodeLive?.session.close(reason);
+    this.claudeCodeLive = null;
+  }
+
+  private async recordClaudeCodeSession(sessionId: string): Promise<void> {
+    const history = this.messages.filter((m) => m.role !== "system");
+    const state = { sessionId, messageCount: history.length, anchor: history.at(-1) };
+    this.claudeCodeSession = state;
+    this.holdClaudeCodeTranscript();
+    if (!this.sessionPath) return;
+    await this.sessionManager.appendEntry(this.sessionPath, {
+      type: "custom",
+      kind: CLAUDE_CODE_SESSION_KIND,
+      id: crypto.randomUUID(),
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      data: claudeCodeSessionEntryData(state),
+    });
+  }
+
+  /** Claude Code settings when this session runs on a Claude subscription, else null. */
+  private claudeCodeProcess(): Promise<ClaudeCodeProcess | null> {
+    return resolveClaudeCodeProcess(this.authStorage, this.provider, this.cwd);
+  }
+
   /** Append a deferred built-in to the live tool list (append-only). */
   private promoteDeferredBuiltin(name: string): AgentTool | undefined {
     if (!this.deferredBuiltinToolNames.includes(name)) return undefined;
@@ -1483,6 +1943,23 @@ export class AgentSession {
     const [tool] = this.mcp.promote([name]);
     if (tool) this.tools.push(tool);
     return tool;
+  }
+
+  // A restored conversation still calls the on-demand tools it used; Claude
+  // Code refuses any name missing from the list this process gives it.
+  private reloadUsedTools(messages: readonly Message[]): void {
+    if (this.deferredBuiltinToolNames.length === 0) return;
+    for (const message of messages) {
+      if (message.role === "assistant" && Array.isArray(message.content)) {
+        for (const part of message.content) {
+          if (part.type === "tool_call") this.promoteDeferredBuiltin(part.name);
+        }
+      } else if (message.role === "tool") {
+        for (const result of message.content) {
+          for (const name of result.loadedTools ?? []) this.promoteDeferredBuiltin(name);
+        }
+      }
+    }
   }
 
   private wrapToPromote(
@@ -1650,6 +2127,13 @@ export class AgentSession {
     await this.runLoop();
   }
 
+  /** A typed reply's attachments as blocks for the question it answers (ask_user). */
+  askReplyAttachmentParts(
+    attachments: SessionAttachment[],
+  ): Array<TextContent | ImageContent | VideoContent> {
+    return this.buildAttachmentParts("", attachments);
+  }
+
   /**
    * Build the native content blocks (text + image/video notes + file notes) for
    * a user message with attachments. Shared by {@link promptWithAttachments} and
@@ -1714,12 +2198,27 @@ export class AgentSession {
         }
       } else if (a.path) {
         fileNotes.push(`- ${a.name} (saved at ${a.path})`);
+      } else {
+        // Never drop a file silently: a file-only prompt would otherwise build no
+        // parts and never run.
+        parts.push({
+          type: "text",
+          text: `[User attached a file "${a.name}" but it could not be saved, so it can't be opened.]`,
+        });
       }
     }
     const textParts: string[] = [];
     if (text.trim()) textParts.push(text.trim());
     if (fileNotes.length > 0) {
-      textParts.push(`Attached files (inspect with your tools):\n${fileNotes.join("\n")}`);
+      // Without this the model unzips/greps documents through bash instead.
+      const docHint = attachments.some(
+        (a) => a.kind === "file" && a.path && /\.(pdf|epub)$/i.test(a.path),
+      )
+        ? "\nThe read tool opens PDF and EPUB files as text."
+        : "";
+      textParts.push(
+        `Attached files (inspect with your tools):\n${fileNotes.join("\n")}${docHint}`,
+      );
     }
     if (textParts.length > 0) parts.unshift({ type: "text", text: textParts.join("\n\n") });
     return parts;
@@ -1752,6 +2251,13 @@ export class AgentSession {
       this.compactionOccurred = true;
     }
     this.originalRequest = originalRequest;
+    this.runUserDecisions = [];
+  }
+
+  /** The context was just summarized: arm a fresh re-ground note, even if one already ran this run. */
+  private markCompacted(): void {
+    this.compactionOccurred = true;
+    this.regroundingInjected = false;
   }
 
   /**
@@ -1781,6 +2287,9 @@ export class AgentSession {
         const safetyRule = parseSafetyBlock(event.result);
         if (safetyRule) this.recordSafetyBlock(safetyRule, name, args, event.details);
         this.loopMonitor.recordToolEnd(name, args, event.result, event.isError);
+        if (name === "ask_user" && !event.isError) {
+          this.runUserDecisions = recordUserDecision(this.runUserDecisions, event.result);
+        }
         const verificationChanged = await this.verificationTracker.recordToolCallEnd(
           event,
           call,
@@ -1807,6 +2316,9 @@ export class AgentSession {
         // The assistant message for this turn is now in the array.
         await this.flushPendingMessages();
         break;
+      case "steering_message":
+        this.settleDeliveredMessages((m) => m.content === event.content);
+        break;
       case "checkpoint":
         // Tool results for this step are in the array and their side effects
         // already hit the filesystem. Flushing here is what makes a crash lose
@@ -1814,6 +2326,15 @@ export class AgentSession {
         await this.creditBashReads();
         await this.flushPendingMessages();
         break;
+    }
+  }
+
+  /** Drop delivered queued messages and announce the new queue depth. */
+  private settleDeliveredMessages(delivered: (m: { content: unknown }) => boolean): void {
+    const before = this.deliveringQueue.length;
+    this.deliveringQueue = this.deliveringQueue.filter((m) => !delivered(m));
+    if (this.deliveringQueue.length !== before) {
+      this.eventBus.emit("queue_drained", { count: this.userQueue.length });
     }
   }
 
@@ -1893,6 +2414,7 @@ export class AgentSession {
     if (planNotice) {
       log("INFO", "session", "Injecting plan state update instead of rebuilding the prompt");
     }
+    const mcpNotice = this.takeMcpNotice();
     if (environmentDelta) {
       // The model has now been told; only a further change re-triggers this.
       this.renderedEnvironment = this.promptEnvironment();
@@ -1935,11 +2457,9 @@ export class AgentSession {
     if (this.userQueue.length > 0) {
       const queued = this.userQueue.splice(0);
       this.recordQueuedKenSentHints(queued, environmentDelta ? 1 : 0);
-      // The agent has now consumed these. Announce the new depth immediately so
-      // clients can drop the "queued" affordance at the turn boundary rather
-      // than holding it until the whole run ends — the message is already in
-      // the loop, and showing it as still-pending for minutes is a lie.
-      this.eventBus.emit("queue_drained", { count: this.userQueue.length });
+      // `queue_drained` fires when each lands in the transcript (its
+      // steering_message event), not here, so clients drop the "queued" look
+      // when the agent reads it, not minutes later at run end.
       // Frame each queued item as concurrent steering — without this wrapper
       // the model treats a mid-run message as a fresh request that supersedes
       // the original task and silently drops it. ONE message per queued item
@@ -1962,19 +2482,26 @@ export class AgentSession {
         ];
         return { role: "user", content: parts, provenance };
       });
+      steeringMessages.forEach((message, index) => {
+        const { id, text, answeredAsk } = queued[index]!;
+        if (answeredAsk) this.askAnswerSteering.add(message);
+        this.deliveringQueue.push({ id, text, content: message.content });
+      });
       const userShell = this.takeUserShellContext();
       return [
         ...(environmentDelta ? [environmentDelta] : []),
         ...(planNotice ? [planNotice] : []),
+        ...(mcpNotice ? [mcpNotice] : []),
         ...(userShell ? [userShell] : []),
         ...steeringMessages,
         ...(notificationMessage ? [notificationMessage] : []),
       ];
     }
-    if (environmentDelta || planNotice || notificationMessage) {
+    if (environmentDelta || planNotice || mcpNotice || notificationMessage) {
       return [
         ...(environmentDelta ? [environmentDelta] : []),
         ...(planNotice ? [planNotice] : []),
+        ...(mcpNotice ? [mcpNotice] : []),
         ...(notificationMessage ? [notificationMessage] : []),
       ];
     }
@@ -2013,7 +2540,7 @@ export class AgentSession {
     if (!this.regroundingInjected && this.compactionOccurred) {
       this.regroundingInjected = true;
       this.eventBus.emit("hook", { kind: "regrounding" });
-      return [buildRegroundingMessage(this.originalRequest)];
+      return [buildRegroundingMessage(this.originalRequest, this.runUserDecisions)];
     }
     return null;
   }
@@ -2068,6 +2595,23 @@ export class AgentSession {
       throw new Error("Active model has no confirmed image support");
     signal.throwIfAborted();
     try {
+      const messages: Message[] = [
+        { role: "system", content: request.instruction },
+        { role: "user", content: [{ type: "text", text: request.context }, ...request.images] },
+      ];
+      const claudeCode = await this.claudeCodeProcess();
+      if (claudeCode) {
+        const response = await claudeCodeComplete({
+          ...claudeCode,
+          model,
+          messages,
+          thinking,
+          signal,
+        });
+        const text = assistantText(response.message.content);
+        if (text.length > 32_768) throw new Error("Review response exceeded its limit");
+        return { text, model, provider, thinking };
+      }
       const creds = await this.authStorage.resolveCredentials(provider, {
         storageKeys: this.currentAuthStorageKeys(),
       });
@@ -2075,23 +2619,14 @@ export class AgentSession {
       const result = stream({
         provider,
         model,
-        messages: [
-          { role: "system", content: request.instruction },
-          { role: "user", content: [{ type: "text", text: request.context }, ...request.images] },
-        ],
+        messages,
         maxTokens: 4000,
         thinking,
         apiKey: creds.accessToken,
         accountId: creds.accountId,
-        projectId: creds.projectId,
         baseUrl,
         signal,
         transportSessionId: this.sessionId || this.transportSessionId,
-        defaultHeaders:
-          provider === "moonshot" && isKimiCodingEndpoint(baseUrl)
-            ? kimiCodingHeaders()
-            : undefined,
-        userAgent: provider === "anthropic" ? await getClaudeCliUserAgent() : undefined,
         supportsImages: true,
       });
       const response = await result.response;
@@ -2116,6 +2651,19 @@ export class AgentSession {
    *  cheaper routing: judging a model's own failure patterns with a weaker
    *  model swaps false negatives for false positives. */
   private async callSemanticLoopJudge(prompt: string): Promise<string> {
+    const claudeCode = await this.claudeCodeProcess();
+    if (claudeCode) {
+      const response = await withJudgeTimeout(
+        claudeCodeComplete({
+          ...claudeCode,
+          model: this.model,
+          messages: [{ role: "user", content: prompt }],
+          signal: this.opts.signal,
+        }),
+        SEMANTIC_LOOP_JUDGE_TIMEOUT_MS,
+      );
+      return assistantText(response.message.content);
+    }
     const creds = await this.authStorage.resolveCredentials(this.provider, {
       storageKeys: this.currentAuthStorageKeys(),
     });
@@ -2126,7 +2674,6 @@ export class AgentSession {
       maxTokens: 500,
       apiKey: creds.accessToken,
       accountId: creds.accountId,
-      projectId: creds.projectId,
       baseUrl: this.baseUrl ?? creds.baseUrl,
       signal: this.opts.signal,
     });
@@ -2377,6 +2924,17 @@ export class AgentSession {
       .find((m) => m.role === "user" && m.provenance?.kind !== "notification");
     this.resetHookState(requestTextForRegrounding(lastUser));
 
+    // A Claude subscription only connects through Claude Code; compaction stays ours.
+    const claudeCode = await this.claudeCodeProcess();
+    if (claudeCode) {
+      await this.maybeCompactPreRun();
+      await this.runClaudeCodeLoop(claudeCode, options);
+      this.maybeCompactPostTurn();
+      return;
+    }
+    // Left the Claude subscription route (provider switch, sign-out).
+    this.closeClaudeCodeLive("route changed");
+
     // Resolve OAuth credentials and run agent loop.
     // On 401, force-refresh the token and retry once — the provider may have
     // revoked the token server-side before the stored expiry (e.g. after a restart).
@@ -2393,85 +2951,14 @@ export class AgentSession {
 
     // Auto-compact if needed. This must happen after credential resolution so
     // OpenAI OAuth/Codex sessions use the Codex product context window instead
-    // of the public API model window. Failed/no-op attempts cool down across
-    // prompts; provider overflow recovery still bypasses this path entirely.
-    if (this.settingsManager.get("autoCompact") && Date.now() >= this.compactionRetryAfter) {
-      // A post-turn compaction may still be running in the background. Let it
-      // settle first: it usually already compacted this history, so the
-      // decision below turns into a no-op instead of duplicate work.
-      if (this.postTurnCompaction) await this.postTurnCompaction;
-      const contextWindow = getContextWindow(this.model, {
-        provider: this.provider,
-        accountId: creds.accountId,
-      });
-      const policy = resolveCompactionPolicy({
-        provider: this.provider,
-        model: this.model,
-        contextWindow,
-        threshold: this.settingsManager.get("compactThreshold"),
-        compactAtTokens: this.settingsManager.get("compactAtTokens"),
-        accountId: creds.accountId,
-        approvedPlanPath: this.approvedPlanPath,
-      });
-      let activeTokens: number | undefined;
-      if (this.providerContext) {
-        const anchorIndex = this.messages.lastIndexOf(this.providerContext.anchor);
-        if (anchorIndex >= 0) {
-          activeTokens = calculateActiveContextTokens(this.messages, {
-            usage: this.providerContext.usage,
-            pendingMessages: this.messages.slice(anchorIndex + 1),
-          });
-        } else {
-          this.providerContext = null;
-        }
-      }
-      log("INFO", "compaction", "Pre-run compaction decision", {
-        provider: this.provider,
-        model: this.model,
-        transport: this.provider === "openai" && creds.accountId ? "codex_oauth" : "public_api",
-        contextWindow: String(contextWindow),
-        activeTokens: activeTokens === undefined ? "estimated" : String(activeTokens),
-        triggerLimit: String(policy.targetTokens),
-      });
-      if (
-        shouldCompact(
-          this.messages,
-          contextWindow,
-          policy.threshold,
-          activeTokens,
-          policy.targetTokens,
-        )
-      ) {
-        try {
-          await this.compact(creds, "automatic");
-          if (this.lastCompactionCompacted) {
-            // Re-grounding hook keys off this — the context was just summarized.
-            this.compactionOccurred = true;
-            this.compactionRetryAfter = 0;
-          } else {
-            this.compactionRetryAfter = Date.now() + 30_000;
-          }
-        } catch (error) {
-          this.compactionRetryAfter = Date.now() + 30_000;
-          if (isAbortError(error) || this.opts.signal?.aborted) throw error;
-          log(
-            "WARN",
-            "compaction",
-            `Pre-run compaction failed; cooling down for 30s: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
-      }
-    }
-
-    const userAgent = this.provider === "anthropic" ? await getClaudeCliUserAgent() : undefined;
+    // of the public API model window.
+    await this.maybeCompactPreRun(creds);
 
     const loopMessages = await this.prepareDynamicContext();
     // Re-read every run so rule-file edits apply on the next turn; a few small files.
     const streamRules = await loadStreamRules(this.cwd);
 
-    const runAgentLoop = async (apiKey: string, accountId?: string, projectId?: string) => {
+    const runAgentLoop = async (apiKey: string, accountId?: string) => {
       lastResolvedAccessToken = apiKey;
       const modelInfo = getModel(this.model);
       const effectiveBaseUrl = this.baseUrl ?? creds.baseUrl;
@@ -2494,6 +2981,7 @@ export class AgentSession {
           this.planModeRef.current || options.capThinking
             ? clampThinkingForPlanMode(this.thinkingLevel)
             : this.thinkingLevel,
+        ...(modelInfo?.thinkingLevels ? { thinkingLevels: modelInfo.thinkingLevels } : {}),
         apiKey,
         // Per-turn credential resolution. A run can span many minutes; if any
         // process sharing auth.json refreshes this grant meanwhile, the token
@@ -2509,29 +2997,16 @@ export class AgentSession {
           return {
             apiKey: live.accessToken,
             ...(live.accountId !== undefined ? { accountId: live.accountId } : {}),
-            ...(live.projectId !== undefined ? { projectId: live.projectId } : {}),
           };
         },
         baseUrl: effectiveBaseUrl,
         signal: this.opts.signal,
         accountId,
         transportSessionId: this.sessionId || this.transportSessionId,
-        projectId,
-        // Kimi For Coding gates the managed endpoint on coding-agent identity
-        // headers; attach them only when the Kimi OAuth token is in use.
-        defaultHeaders:
-          this.provider === "moonshot" && isKimiCodingEndpoint(effectiveBaseUrl)
-            ? kimiCodingHeaders()
-            : undefined,
         // speedProfile "optimized": 1-h cache TTL (survives turns >5 min apart)
         // + pre-warm before the first turn. "baseline": current 5-min default.
         cacheRetention: this.isSpeedOptimized() ? "long" : "short",
         promptCacheKey: this.getPromptCacheKey(),
-        responsesLite: resolveResponsesLite(
-          this.codexShapeSetting("codexResponsesLite"),
-          this.provider,
-          this.model,
-        ),
         strictTools: resolveStrictTools(this.codexShapeSetting("codexStrictTools"), this.provider),
         onContextPrepared: (context) => {
           const report = this.cacheDiagnostics.prepare(context, {
@@ -2568,7 +3043,6 @@ export class AgentSession {
         },
         supportsImages: modelInfo?.supportsImages,
         supportsVideo: modelInfo?.supportsVideo,
-        userAgent,
         // Codex caps each tool output at 10K tokens. Other transports retain the
         // generic 30%-of-context allowance used before this provider policy.
         maxToolResultChars: resolveSessionToolResultCharLimit(this.model, this.provider, accountId),
@@ -2652,32 +3126,21 @@ export class AgentSession {
             let activeTokens = measureActiveTokens();
 
             // Cheap stale-tool-output pruning before the expensive LLM
-            // compaction check, once the context is big enough for the freed
-            // tokens to be worth a cache rewrite. In-place mutation preserves
-            // anchors; drop the retained usage afterwards since it counted the
-            // pruned content.
-            if (shouldPruneToolResults(activeTokens, policy.targetTokens)) {
-              const cacheCold = this.getCacheExpiryStatus()?.expired ?? false;
-              const pruneResult = pruneStaleToolResults(messages, {
-                minimumTokens: pruneMinimumTokens(activeTokens, cacheCold),
-              });
-              if (pruneResult.pruned) {
-                this.cacheDiagnostics.noteEdit("tool_prune", pruneResult.freedTokens);
-                this.providerContext = null;
-                log("INFO", "compaction", "Pruned stale tool outputs", {
-                  prunedResults: String(pruneResult.prunedResults),
-                  compactedToolCalls: String(pruneResult.compactedToolCalls),
-                  freedTokens: String(pruneResult.freedTokens),
-                });
-                // The measured size counted the pruned content, so take the
-                // freed tokens off it. Never swap the provider's count for a
-                // whole-history estimate here: that estimate rides a shared
-                // chars-per-token ratio, and it once read a 234K-token MiMo
-                // context (23% of 1M) as ~400K and compacted it against a 340K
-                // trigger.
-                activeTokens = Math.max(0, activeTokens - pruneResult.freedTokens);
-              }
-            }
+            // compaction check (see pruneToolOutputsIfDue). First move the
+            // cache anchor the last prune left pending, never in the request
+            // that pruned: that one still reads through the previous anchor.
+            // The new anchor's cache entry is created by reading the previous
+            // request's tail, so a prune in this same step (which edits history
+            // before that tail) waits one step.
+            const freedTokens = this.applyPendingCacheAnchor(messages)
+              ? 0
+              : this.pruneToolOutputsIfDue(messages, activeTokens, policy.targetTokens);
+            // The measured size counted the pruned content, so take the freed
+            // tokens off it. Never swap the provider's count for a
+            // whole-history estimate here: that estimate rides a shared
+            // chars-per-token ratio, and it once read a 234K-token MiMo context
+            // (23% of 1M) as ~400K and compacted it against a 340K trigger.
+            activeTokens = Math.max(0, activeTokens - freedTokens);
 
             if (Date.now() < this.compactionRetryAfter) return messages;
             // An approved plan runs as ONE run, so step boundaries are only
@@ -2713,7 +3176,6 @@ export class AgentSession {
               {
                 accessToken: apiKey,
                 accountId,
-                projectId,
                 baseUrl: effectiveBaseUrl,
               },
               force ? "forced" : "automatic",
@@ -2739,7 +3201,7 @@ export class AgentSession {
           }
 
           this.compactionRetryAfter = 0;
-          this.compactionOccurred = true;
+          this.markCompacted();
           return this.messages;
         },
       });
@@ -2752,6 +3214,7 @@ export class AgentSession {
         }
       } finally {
         this.activeLoopMessages = null;
+        this.settleDeliveredMessages(() => true);
         // An in-flight compaction rebinds `this.messages` to the compacted array
         // while the loop keeps appending to `loopMessages`. Resync on every exit
         // — a failed or aborted run included — or the session silently drops
@@ -2770,45 +3233,42 @@ export class AgentSession {
       const badKey =
         (await this.authStorage.pickStorageKey(this.currentAuthStorageKeys())) ??
         this.currentAuthStorageKeys()[0]!;
+      const cleared = await this.authStorage.clearRejectedApiKey(badKey);
       log(
         "WARN",
         "auth",
-        `Got 401 for ${this.provider} (${badKey}) — API key is invalid or revoked`,
+        `Got 401 for ${this.provider} (${badKey}) — ` +
+          (cleared ? "API key is invalid or revoked" : "key rejected, kept on file"),
       );
-      await this.authStorage.clearCredentials(badKey);
       return true;
     };
 
     try {
-      await runAgentLoop(creds.accessToken, creds.accountId, creds.projectId);
+      await runAgentLoop(creds.accessToken, creds.accountId);
     } catch (err) {
       // Abort errors are expected (user cancellation) — don't retry or re-throw
       if (isAbortError(err) || this.opts.signal?.aborted) {
         return;
       }
-      // A subscription OAuth plan ran out of usage (hard usage-limit stop, or an
-      // HTTP 402 billing stop). If the user ALSO configured that provider's API
-      // key, mark the OAuth credential usage-exhausted (honoring the
-      // provider-stated reset time when present) and retry this turn on the API
-      // key — OAuth stays the preferred credential and resumes automatically once
+      // The ChatGPT plan ran out of usage (hard usage-limit stop, or an HTTP 402
+      // billing stop). If the user ALSO configured an OpenAI API key, mark the
+      // plan usage-exhausted (honoring a stated reset time when present) and
+      // retry this turn on the key — the plan stays preferred and resumes once
       // the mark lapses. A generic 429 is deliberately excluded: it may be a
-      // transient rate limit and must not silently switch the user to a billed
-      // API key.
+      // transient rate limit and must not silently switch the user to a billed key.
       //
-      // Grok adds one case Kimi doesn't have: xAI gates its CLI chat proxy by
-      // subscription tier, so an entitled-looking account can be refused outright
-      // with a 403. That means "OAuth cannot serve this", not a transient error,
-      // so it counts as exhausted too — otherwise a dual-configured user would
-      // hard-fail while holding a perfectly good API key.
+      // An account or workspace that isn't eligible for plan use is refused with
+      // a 403; that means "the plan cannot serve this", so it counts too.
       //
-      // Guarded on the subscription endpoint actually being in use: if the API key
-      // was already active, the same error means BOTH are out and must surface.
+      // Guarded on the plan route actually being in use: if the API key was
+      // already active, the same error means BOTH are out and must surface.
       const dualAuth = dualAuthProvider(this.provider);
-      const onSubscriptionEndpoint =
-        (this.provider === "moonshot" && isKimiCodingEndpoint(creds.baseUrl)) ||
-        (this.provider === "xai" && isGrokCliEndpoint(creds.baseUrl));
+      const onSubscriptionEndpoint = this.provider === "openai" && Boolean(creds.accountId);
       const tierRefusal =
-        this.provider === "xai" && err instanceof ProviderError && err.statusCode === 403;
+        this.provider === "openai" &&
+        err instanceof ProviderError &&
+        err.statusCode === 403 &&
+        /ChatGPT plan use isn't available/.test(err.message);
       const oauthIsOut =
         isUsageLimitError(err) ||
         (err instanceof ProviderError && err.statusCode === 402) ||
@@ -2832,17 +3292,33 @@ export class AgentSession {
           storageKeys: this.currentAuthStorageKeys(),
         });
         this.lastAccountId = creds.accountId;
-        // The runAgentLoop closure re-reads `creds`, so the retry picks up the
-        // API key's public baseUrl (api.moonshot.ai / api.x.ai) and drops the
-        // subscription endpoint's client-identity headers.
+        // The runAgentLoop closure re-reads `creds`, so the retry runs on the
+        // API key without the plan's account.
         try {
-          await runAgentLoop(creds.accessToken, creds.accountId, creds.projectId);
+          await runAgentLoop(creds.accessToken, creds.accountId);
         } catch (fallbackErr) {
           // The fallback is inside this catch branch, so its errors do not pass
           // through the outer 401 handler. Clear a rejected API key explicitly
           // before surfacing the error and prompting the user to log in again.
           await clearInvalidStaticApiKey(fallbackErr);
           throw fallbackErr;
+        }
+      } else if (
+        err instanceof ProviderError &&
+        err.statusCode === 401 &&
+        !this.baseUrl &&
+        (await this.authStorage.relocateRegionalApiKey(this.currentAuthStorageKeys()))
+      ) {
+        // The key was valid all along, just sent to another region's cluster.
+        creds = await this.authStorage.resolveCredentials(this.provider, {
+          storageKeys: this.currentAuthStorageKeys(),
+        });
+        this.lastAccountId = creds.accountId;
+        try {
+          await runAgentLoop(creds.accessToken, creds.accountId);
+        } catch (retryErr) {
+          await clearInvalidStaticApiKey(retryErr);
+          throw retryErr;
         }
       } else if (err instanceof ProviderError && err.statusCode === 401) {
         // Static API-key providers (GLM, Moonshot API key, etc.) have no refresh
@@ -2864,7 +3340,7 @@ export class AgentSession {
           rejectedToken: lastResolvedAccessToken,
         });
         this.lastAccountId = creds.accountId;
-        await runAgentLoop(creds.accessToken, creds.accountId, creds.projectId);
+        await runAgentLoop(creds.accessToken, creds.accountId);
       } else {
         throw err;
       }
@@ -2965,69 +3441,69 @@ export class AgentSession {
 
     // Update provider-specific tools when provider changes
     if (provider && provider !== prevProvider) {
-      // Add/remove client-side web_search tool based on provider.
-      // Anthropic has native server-side web search; all other providers need the client tool.
+      // The client web_search tool serves every provider (on Anthropic it
+      // runs the native search as a side request), so a switch only adds it
+      // when an untiered session lacks it.
       const hasWebSearch = this.tools.some((t) => t.name === "web_search");
-      if (this.deferredBuiltinToolNames.includes("web_search")) {
-        // Tiered: the client tool lives in the catalog for every provider and,
-        // once promoted, is swapped for the native server tool by the Anthropic
-        // transport. Nothing to add or remove — doing so would either load the
-        // schema eagerly or take away a capability the model already has.
-      } else if (this.provider === "anthropic" && hasWebSearch) {
-        // Switching TO anthropic — remove client-side web_search (server-side handles it)
-        this.tools = this.tools.filter((t) => t.name !== "web_search");
-      } else if (this.provider !== "anthropic" && !hasWebSearch) {
-        // Switching FROM anthropic — add client-side web_search
+      if (!this.deferredBuiltinToolNames.includes("web_search") && !hasWebSearch) {
         this.tools.push(
-          createWebSearchTool(() => ({
-            mode: this.settingsManager.get("networkMode"),
-            allow: this.settingsManager.get("networkAllow"),
-          })),
+          createWebSearchTool(
+            () => ({
+              mode: this.settingsManager.get("networkMode"),
+              allow: this.settingsManager.get("networkAllow"),
+            }),
+            (request) => this.runSideWebSearch(request),
+          ),
         );
       }
+    }
 
-      // Reconnect MCP servers ONLY when GLM is involved on either side — GLM
-      // is the only provider with a different server set (Z.AI tools), so a
-      // non-GLM switch keeps the identical set. Skipping the dispose/reconnect
-      // there avoids tearing down a live stdio child and
-      // gambling on a `npx` re-spawn that could fail and drop the tools.
-      const glmInvolved = this.provider === "glm" || prevProvider === "glm";
-      const mcpManager = this.mcp.manager;
-      if (mcpManager && glmInvolved) {
-        // Remove old MCP tools
-        this.tools = this.tools.filter((t) => !t.name.startsWith("mcp__"));
+    // Reconnect MCP servers ONLY when the Z.AI server set flips on or off
+    // (GLM-5.3 ↔ anything else) — every other switch keeps the identical set.
+    // Skipping the dispose/reconnect there avoids tearing down a live stdio
+    // child and gambling on a `npx` re-spawn that could fail and drop the tools.
+    const zaiChanged =
+      usesZaiMcpServers(prevProvider as Provider, prevModel) !==
+      usesZaiMcpServers(this.provider, this.model);
+    const mcpManager = this.mcp.manager;
+    if (mcpManager && zaiChanged) {
+      // Remove old MCP tools
+      this.tools = this.tools.filter((t) => !t.name.startsWith("mcp__"));
 
-        // Disconnect old MCP servers
-        await mcpManager.dispose();
+      // Disconnect old MCP servers
+      await mcpManager.dispose();
 
-        // Connect new MCP servers for the new provider
-        try {
-          let apiKey: string | undefined;
-          if (this.provider === "glm") {
-            try {
-              const glmCreds = await this.authStorage.resolveCredentials("glm");
-              apiKey = glmCreds.accessToken;
-            } catch {
-              // GLM not configured — skip Z.AI MCP servers
-            }
+      // Connect new MCP servers for the new provider
+      try {
+        let apiKey: string | undefined;
+        if (usesZaiMcpServers(this.provider, this.model)) {
+          try {
+            const glmCreds = await this.authStorage.resolveCredentials("glm", {
+              storageKeys: apiKeyStorageKeys("glm"),
+            });
+            apiKey = glmCreds.accessToken;
+          } catch {
+            // GLM not configured — skip Z.AI MCP servers
           }
-          // Use getAllMcpServers so user-configured servers survive the reconnect.
-          const servers = await getAllMcpServers(this.provider, apiKey, this.cwd, {
-            allowProjectScope: this.settingsManager.isProjectTrusted(this.cwd),
-          });
-          const mcpTools = await mcpManager.connectAll(servers);
-          // Drop stale MCP tools from both the live set and deferred catalog before
-          // re-adding. Some tools may already have been promoted out of the catalog.
-          this.tools = this.tools.filter((t) => !t.name.startsWith("mcp__"));
-          this.mcp.clearMcpTools();
-          this.addMcpTools(mcpTools);
-        } catch (err) {
-          log(
-            "WARN",
-            "mcp",
-            `MCP reconnection failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
         }
+        // Use getAllMcpServers so user-configured servers survive the reconnect.
+        const servers = await getAllMcpServers(this.provider, apiKey, this.cwd, {
+          allowProjectScope: this.settingsManager.isProjectTrusted(this.cwd),
+        });
+        const results = await mcpManager.connectAllDetailed(servers);
+        const mcpTools = results.flatMap((r) => r.tools);
+        // Drop stale MCP tools from both the live set and deferred catalog before
+        // re-adding. Some tools may already have been promoted out of the catalog.
+        this.tools = this.tools.filter((t) => !t.name.startsWith("mcp__"));
+        this.mcp.clearMcpTools();
+        this.mcp.recordServers(servers, results);
+        this.addMcpTools(mcpTools);
+      } catch (err) {
+        log(
+          "WARN",
+          "mcp",
+          `MCP reconnection failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
   }
@@ -3068,6 +3544,7 @@ export class AgentSession {
     this.currentLeafId = loaded.header.leafId;
     this.setSessionPath(loaded.path);
     this.markers.restore(loaded.entries, loaded.header.leafId);
+    this.checkoutRecord = latestCheckoutRecord(loaded.entries) ?? this.checkoutRecord;
     this.lastPersistedIndex = this.messages.length;
     this.providerContext = null;
     await this.subAgentManager?.rebindParentSession(this.sessionId);
@@ -3118,6 +3595,8 @@ export class AgentSession {
     this.lastPersistedIndex = this.messages.length;
     await this.markers.rePersistAll();
     await this.persistVerificationState();
+    // A compaction checkpoint is a new file: the conversation's branch must follow it.
+    await this.persistCheckoutRecord();
     await this.persistAppMarker("compaction", {
       originalCount: result.originalCount,
       newCount: result.newCount,
@@ -3241,10 +3720,9 @@ export class AgentSession {
    * completed approved-plan step may compact when the cache-cost rule in
    * compaction/plan-step-policy.ts says the shrink pays for itself.
    */
-  private maybeCompactPostTurn(creds: {
+  private maybeCompactPostTurn(creds?: {
     accessToken: string;
     accountId?: string;
-    projectId?: string;
     baseUrl?: string;
   }): void {
     if (!this.settingsManager.get("autoCompact")) return;
@@ -3254,7 +3732,7 @@ export class AgentSession {
     if (Date.now() < this.compactionRetryAfter) return;
     const contextWindow = getContextWindow(this.model, {
       provider: this.provider,
-      accountId: creds.accountId,
+      accountId: creds?.accountId,
     });
     // One compaction per turn boundary: a pre-run, in-flight or overflow
     // compaction already shrank this run's history — re-probing right after
@@ -3270,7 +3748,7 @@ export class AgentSession {
       contextWindow,
       threshold: this.settingsManager.get("compactThreshold"),
       compactAtTokens: this.settingsManager.get("compactAtTokens"),
-      accountId: creds.accountId,
+      accountId: creds?.accountId,
       approvedPlanPath: this.approvedPlanPath,
     });
     let activeTokens: number | undefined;
@@ -3299,7 +3777,7 @@ export class AgentSession {
       trigger: planStep?.compact ? `plan-step (${planStep.reason})` : "size",
       provider: this.provider,
       model: this.model,
-      transport: this.provider === "openai" && creds.accountId ? "codex_oauth" : "public_api",
+      transport: this.compactionTransport(creds),
       contextWindow: String(contextWindow),
       activeTokens: activeTokens === undefined ? "estimated" : String(activeTokens),
       triggerLimit: String(policy.targetTokens),
@@ -3336,11 +3814,22 @@ export class AgentSession {
     })();
   }
 
+  // A caller's token was captured at run start; the loop may have rotated it since.
+  private async withLiveAccessToken<T extends { accessToken: string }>(captured: T): Promise<T> {
+    try {
+      const live = await this.authStorage.resolveCredentials(this.provider, {
+        storageKeys: this.currentAuthStorageKeys(),
+      });
+      return { ...captured, accessToken: live.accessToken };
+    } catch {
+      return captured;
+    }
+  }
+
   async compact(
     existingCredentials?: {
       accessToken: string;
       accountId?: string;
-      projectId?: string;
       baseUrl?: string;
     },
     mode: "manual" | "automatic" | "forced" = "manual",
@@ -3354,11 +3843,14 @@ export class AgentSession {
       abortSignal && this.opts.signal
         ? AbortSignal.any([this.opts.signal, abortSignal])
         : (abortSignal ?? this.opts.signal);
-    const creds =
-      existingCredentials ??
-      (await this.authStorage.resolveCredentials(this.provider, {
-        storageKeys: this.currentAuthStorageKeys(),
-      }));
+    const claudeCode = existingCredentials ? null : await this.claudeCodeProcess();
+    const creds = existingCredentials
+      ? await this.withLiveAccessToken(existingCredentials)
+      : claudeCode
+        ? { accessToken: "" }
+        : await this.authStorage.resolveCredentials(this.provider, {
+            storageKeys: this.currentAuthStorageKeys(),
+          });
     const contextWindow = getContextWindow(this.model, {
       provider: this.provider,
       accountId: creds.accountId,
@@ -3383,13 +3875,22 @@ export class AgentSession {
         model: this.model,
         apiKey: creds.accessToken,
         accountId: creds.accountId,
-        projectId: creds.projectId,
         baseUrl: this.baseUrl ?? creds.baseUrl,
         contextWindow,
         targetTokens: policy.targetTokens,
         signal: compactionSignal,
         approvedPlanPath: this.approvedPlanPath,
         focus,
+        ...(claudeCode
+          ? {
+              complete: (req: {
+                model: string;
+                messages: Message[];
+                signal: AbortSignal;
+                onActivity: () => void;
+              }) => claudeCodeComplete({ ...claudeCode, ...req }),
+            }
+          : {}),
       });
       contextSelection = output.result.contextSelection;
       return output;
@@ -3525,6 +4026,7 @@ export class AgentSession {
     // into the fresh session (e.g. an accepted plan's build would inherit the
     // whole planning conversation and lose the approved-plan prompt).
     await this.settlePostTurnCompaction();
+    this.closeClaudeCodeLive("new session");
     this.cacheDiagnostics.reset();
     // Approved-plan execution is a clean checkpoint of the same conversation;
     // explicit new sessions reset the conversation identity.
@@ -3572,6 +4074,7 @@ export class AgentSession {
   }
 
   async loadSession(sessionPath: string): Promise<void> {
+    this.closeClaudeCodeLive("session loaded");
     await this.loadExistingSession(sessionPath);
     this.cacheDiagnostics.reset();
     if (this.sessionId) await this.subAgentManager?.hydrate(this.sessionId);
@@ -3631,6 +4134,11 @@ export class AgentSession {
     const loaded = await this.sessionManager.load(this.sessionPath);
     this.setSessionPath(loaded.path);
     return this.sessionManager.listBranches(loaded.entries);
+  }
+
+  /** The session's first user-authored prompt, or "" before there is one. */
+  getSessionPreview(): string {
+    return this.sessionPreview;
   }
 
   /** Skills the safety scan kept out of this session, for the app/CLI to show. */
@@ -3833,14 +4341,15 @@ export class AgentSession {
   queueMessage(
     text: string,
     attachments: SessionAttachment[] = [],
-    meta?: { kenSent?: boolean },
+    opts: { answeredAsk?: boolean; kenSent?: boolean } = {},
   ): number {
     this.queueSeq += 1;
     this.userQueue.push({
       id: `q${this.queueSeq}`,
       text,
       attachments,
-      ...(meta?.kenSent === true ? { kenSent: true as const } : {}),
+      ...(opts.answeredAsk ? { answeredAsk: true } : {}),
+      ...(opts.kenSent === true ? { kenSent: true as const } : {}),
     });
     // Instant interrupt: preempt running tools so the steer lands right away.
     for (const listener of [...this.steeringListeners]) listener();
@@ -3879,9 +4388,13 @@ export class AgentSession {
     await this.persistMessage(message);
   }
 
-  /** Pending queued messages (id + text), oldest first, for client display. */
-  listQueuedMessages(): Array<{ id: string; text: string }> {
-    return this.userQueue.map((m) => ({ id: m.id, text: m.text }));
+  /** Pending queued messages (id + text), oldest first, for client display.
+   *  `delivering` ones are already with the agent and can no longer be cancelled. */
+  listQueuedMessages(): Array<{ id: string; text: string; delivering?: true }> {
+    return [
+      ...this.deliveringQueue.map((m) => ({ id: m.id, text: m.text, delivering: true as const })),
+      ...this.userQueue.map((m) => ({ id: m.id, text: m.text })),
+    ];
   }
 
   /** Cancel one pending message by id. Returns true if it was still queued.
@@ -4043,6 +4556,19 @@ export class AgentSession {
     return this.processManager?.list() ?? [];
   }
 
+  /**
+   * Start a background process on the host's behalf (a new worktree's setup),
+   * listed with the agent's own background tasks. Null without a process manager.
+   */
+  async startBackgroundProcess(
+    command: string,
+    cwd = this.cwd,
+  ): Promise<{ id: string; pid: number } | null> {
+    if (!this.processManager) return null;
+    const started = await this.processManager.start(command, cwd);
+    return { id: started.id, pid: started.pid };
+  }
+
   /** Stop a background process by id. Returns a human-readable status string. */
   async killBackgroundProcess(id: string): Promise<string> {
     if (!this.processManager) return `No background process with id "${id}"`;
@@ -4057,6 +4583,8 @@ export class AgentSession {
    */
   stopBackgroundProcesses(): void {
     this.processManager?.shutdownAll();
+    // Synchronous, so app quit stops Claude Code even when later teardown hangs.
+    this.closeClaudeCodeLive("shutdown");
   }
 
   /** Replace a host-owned system prompt in place without resetting conversation history. */
@@ -4119,7 +4647,10 @@ export class AgentSession {
       planMode: this.planModeRef.current,
       approvedPlanPath: this.approvedPlanPath,
     };
-    const message = await buildPlanStateMessage(this.seenPlanState, state);
+    const message = await buildPlanStateMessage(this.seenPlanState, state, [
+      ...this.tools.map((t) => t.name),
+      ...this.deferredBuiltinToolNames,
+    ]);
     this.pendingPlanNotice = message ? { message, state } : null;
   }
 
@@ -4269,6 +4800,9 @@ export class AgentSession {
     }
     const toolNames = this.tools.map((tool) => tool.name);
     const deferredToolNames = this.deferredToolNamesForPrompt(toolNames);
+    // A missing Claude Code binary fails the run itself with a clear message, not the prompt build.
+    const deferredNeedSearch =
+      deferredToolNames.length > 0 && (await this.claudeCodeProcess().then(Boolean, () => false));
     // Whatever is rendered now is what the model has been told.
     this.announcedLanguages = new Set(this.activeLanguages);
     if (this.agentPrompt !== undefined) {
@@ -4276,6 +4810,7 @@ export class AgentSession {
         cwd: this.cwd,
         toolNames,
         deferredToolNames,
+        deferredNeedSearch,
         context: this.opts.agentContext,
         role: this.opts.agentRole,
         environment: this.recordRenderedEnvironment(),
@@ -4294,6 +4829,7 @@ export class AgentSession {
       this.recordRenderedEnvironment(),
       deferredToolNames,
       this.contextLimits,
+      deferredNeedSearch,
     );
   }
 
@@ -4318,7 +4854,7 @@ export class AgentSession {
   }
 
   /**
-   * Give the model style packs for languages that appeared after its prompt
+   * Give the model verify commands for languages that appeared after its prompt
    * was cached (e.g. the previous task scaffolded a TypeScript project), as a
    * hidden message appended to the history rather than a prompt re-render that
    * would throw away the whole cache. Runs just before a new user message is
@@ -4326,6 +4862,12 @@ export class AgentSession {
    * update is saved in order with the rest of the conversation.
    */
   private async announceNewLanguages(): Promise<void> {
+    const mcpNotice = this.takeMcpNotice();
+    if (mcpNotice) {
+      this.messages.push(mcpNotice);
+      await this.persistMessage(mcpNotice);
+      this.lastPersistedIndex = this.messages.length;
+    }
     const planNotice = this.takePlanNotice();
     if (planNotice) {
       this.messages.push(planNotice);
@@ -4345,7 +4887,7 @@ export class AgentSession {
     this.messages.push(update);
     await this.persistMessage(update);
     this.lastPersistedIndex = this.messages.length;
-    log("INFO", "language", "Appended style packs for new languages", {
+    log("INFO", "language", "Appended verify commands for new languages", {
       added: [...fresh].join(","),
     });
   }
@@ -4380,7 +4922,7 @@ export class AgentSession {
       return false;
     }
     if (grew) {
-      log("INFO", "language", "Style packs active", {
+      log("INFO", "language", "Languages active", {
         active: [...this.activeLanguages].join(","),
       });
     }
@@ -4586,6 +5128,44 @@ export class AgentSession {
     });
   }
 
+  /**
+   * A chat row saying where this conversation now works ("Opened on branch x in
+   * its own worktree"), live and on every later restore of the transcript.
+   */
+  noteCheckout(text: string): void {
+    this.eventBus.emit("checkout_notice", { text });
+    void this.persistAppMarker("checkout", { text }).catch(() => {});
+  }
+
+  /** The branch and checkout this conversation last recorded, or null. */
+  getCheckoutRecord(): CheckoutRecord | null {
+    return this.checkoutRecord;
+  }
+
+  /**
+   * Remember the branch this conversation is on, so resuming it later opens
+   * that branch (see core/checkout-record.ts). Unchanged records write nothing.
+   */
+  async recordCheckout(record: CheckoutRecord): Promise<void> {
+    const previous = this.checkoutRecord;
+    if (previous?.branch === record.branch && previous.cwd === record.cwd) return;
+    this.checkoutRecord = { ...record };
+    await this.persistCheckoutRecord();
+  }
+
+  private async persistCheckoutRecord(): Promise<void> {
+    if (!this.sessionPath || !this.checkoutRecord) return;
+    const entry: CustomEntry = {
+      type: "custom",
+      kind: CHECKOUT_RECORD_KIND,
+      id: crypto.randomUUID(),
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      data: { ...this.checkoutRecord },
+    };
+    await this.sessionManager.appendEntry(this.sessionPath, entry);
+  }
+
   private async persistVerificationState(): Promise<void> {
     if (this.opts.completionReview) await this.persistCompletionReviewState();
     if (!this.sessionPath) return;
@@ -4648,6 +5228,7 @@ export class AgentSession {
       generation,
       startedAt: new Date().toISOString(),
       afterMessageCount: this.persistedTranscriptCount(),
+      pid: process.pid,
     });
   }
 
@@ -4674,9 +5255,12 @@ export class AgentSession {
     // if the user switches models while credential resolution is pending.
     const { provider, model, thinkingLevel, baseUrl } = this;
     const threshold = this.settingsManager.get("compactThreshold");
-    const creds = await this.authStorage.resolveCredentials(provider, {
-      storageKeys: this.currentAuthStorageKeys(),
-    });
+    const claudeCode = await this.claudeCodeProcess();
+    const creds: { accessToken: string; accountId?: string; baseUrl?: string } = claudeCode
+      ? { accessToken: "" }
+      : await this.authStorage.resolveCredentials(provider, {
+          storageKeys: this.currentAuthStorageKeys(),
+        });
     const maxTokens = outputCapForRequest({
       provider,
       model,
@@ -4697,14 +5281,24 @@ export class AgentSession {
       model,
       thinking: thinkingLevel,
       maxTokens,
-      userAgent: provider === "anthropic" ? await getClaudeCliUserAgent() : undefined,
-      projectId: creds.projectId,
       prompt: text,
       stack,
       apiKey: creds.accessToken,
       baseUrl: baseUrl ?? creds.baseUrl,
       accountId: creds.accountId,
       signal: this.opts.signal,
+      ...(claudeCode
+        ? {
+            complete: (messages: Message[]) =>
+              claudeCodeComplete({
+                ...claudeCode,
+                model,
+                messages,
+                thinking: thinkingLevel,
+                signal: this.opts.signal,
+              }),
+          }
+        : {}),
     });
   }
 
@@ -4763,6 +5357,132 @@ export class AgentSession {
       .catch(() => {});
   }
   private prewarmController: AbortController | null = null;
+  /** Claude Code session that has seen this history (Claude subscription route). */
+  private claudeCodeSession: ClaudeCodeSessionState | null = null;
+  private releaseClaudeCodeTranscript: (() => void) | undefined;
+
+  /** Keep the retention pass off the transcript this chat would resume. */
+  private holdClaudeCodeTranscript(): void {
+    this.releaseClaudeCodeTranscript?.();
+    const sessionId = this.claudeCodeSession?.sessionId;
+    this.releaseClaudeCodeTranscript = sessionId ? holdClaudeCodeTranscript(sessionId) : undefined;
+  }
+  /** This chat's running Claude Code process, reused while `key` (its start settings) matches. */
+  private claudeCodeLive: { session: ClaudeCodeLiveSession; key: Record<string, string> } | null =
+    null;
+
+  /**
+   * Context size between runs: the last provider usage plus messages appended
+   * after it, or undefined when there is no usable sample (callers estimate).
+   * Same measurement the pre-run compaction check makes.
+   */
+  private idleActiveContextTokens(): number | undefined {
+    if (!this.providerContext) return undefined;
+    const anchorIndex = this.messages.lastIndexOf(this.providerContext.anchor);
+    if (anchorIndex < 0) {
+      this.providerContext = null;
+      return undefined;
+    }
+    return calculateActiveContextTokens(this.messages, {
+      usage: this.providerContext.usage,
+      pendingMessages: this.messages.slice(anchorIndex + 1),
+    });
+  }
+
+  /**
+   * Prune stale tool outputs in place once the context is big enough for the
+   * freed tokens to be worth a cache rewrite (a larger share on a warm cache,
+   * see pruneMinimumTokens). In-place mutation preserves usage anchors; the
+   * retained usage is dropped since it counted the pruned content. Shared by
+   * the in-flight context transform and prewarm so both send the same prefix.
+   * Returns the freed tokens (0 when nothing was pruned).
+   */
+  private pruneToolOutputsIfDue(
+    messages: Message[],
+    activeTokens: number,
+    targetTokens: number,
+  ): number {
+    if (!shouldPruneToolResults(activeTokens, targetTokens)) return 0;
+    const cacheCold = this.getCacheExpiryStatus()?.expired ?? false;
+    const pruneResult = pruneStaleToolResults(messages, {
+      minimumTokens: pruneMinimumTokens(activeTokens, cacheCold, targetTokens),
+    });
+    if (!pruneResult.pruned) return 0;
+    this.cacheDiagnostics.noteEdit("tool_prune", pruneResult.freedTokens);
+    this.providerContext = null;
+    this.pendingCacheAnchor = stablePrefixEnd(messages) ?? null;
+    log("INFO", "compaction", "Pruned stale tool outputs", {
+      prunedResults: String(pruneResult.prunedResults),
+      compactedToolCalls: String(pruneResult.compactedToolCalls),
+      freedTokens: String(pruneResult.freedTokens),
+    });
+    return pruneResult.freedTokens;
+  }
+
+  /**
+   * Mark where the last prune made history stable (`Message.cacheAnchor`), so
+   * the provider can keep a cache breakpoint there. Without it every prune on a
+   * 5-min route re-sent everything after the last entry the tail's lookback
+   * finds; in live sessions a prune freed ~24K tokens and re-wrote ~400K. gg-ai
+   * decides per route whether the hint is used (not on 1-h routes). Returns
+   * true when the anchor moved.
+   */
+  private applyPendingCacheAnchor(messages: Message[]): boolean {
+    const next = this.pendingCacheAnchor;
+    this.pendingCacheAnchor = null;
+    if (!next || next === this.cacheAnchored || !messages.includes(next)) return false;
+    if (this.cacheAnchored) delete this.cacheAnchored.cacheAnchor;
+    next.cacheAnchor = true;
+    this.cacheAnchored = next;
+    return true;
+  }
+
+  /**
+   * Apply the next request's context policy before warming: report when its
+   * pre-run check will compact, otherwise prune now exactly as its first model
+   * step would. The cache is cold here (prewarm only runs once it has lapsed),
+   * so the prune uses the cold-cache floor, as the request would without the
+   * prewarm; afterwards the warm cache's larger floor keeps that request from
+   * pruning again. Prewarm is Anthropic-only, so the cached account id never
+   * changes the window.
+   */
+  private prepareContextForPrewarm(): "compaction_due" | "ready" {
+    if (!this.settingsManager.get("autoCompact")) return "ready";
+    // A post-turn compaction is about to replace this history.
+    if (this.postTurnCompaction) return "compaction_due";
+    const contextWindow = getContextWindow(this.model, {
+      provider: this.provider,
+      accountId: this.lastAccountId,
+    });
+    const policy = resolveCompactionPolicy({
+      provider: this.provider,
+      model: this.model,
+      contextWindow,
+      threshold: this.settingsManager.get("compactThreshold"),
+      compactAtTokens: this.settingsManager.get("compactAtTokens"),
+      accountId: this.lastAccountId,
+      approvedPlanPath: this.approvedPlanPath,
+    });
+    const activeTokens = this.idleActiveContextTokens();
+    if (
+      Date.now() >= this.compactionRetryAfter &&
+      shouldCompact(
+        this.messages,
+        contextWindow,
+        policy.threshold,
+        activeTokens,
+        policy.targetTokens,
+      )
+    ) {
+      return "compaction_due";
+    }
+    this.pruneToolOutputsIfDue(
+      this.messages,
+      activeTokens ?? calculateActiveContextTokens(this.messages),
+      policy.targetTokens,
+    );
+    return "ready";
+  }
 
   /**
    * Best-effort Anthropic prompt-cache prewarm before the user's next turn
@@ -4772,6 +5492,9 @@ export class AgentSession {
    * first real reply is a cache read instead of a cold write.
    */
   async prewarm(signal?: AbortSignal): Promise<{ ok: boolean; reason: string; usage?: Usage }> {
+    // Claude Code keeps its own cache; there is no request prefix of ours to warm.
+    if (await this.claudeCodeProcess().catch(() => null))
+      return { ok: false, reason: "claude_code" };
     // Every provider: the user is typing, so the first request is seconds away.
     this.preconnect();
     if (this.provider !== "anthropic") return { ok: false, reason: "provider" };
@@ -4793,6 +5516,16 @@ export class AgentSession {
     // The await above yields: re-check that no run or other prewarm began.
     if (this.runLoopDepth > 0) return { ok: false, reason: "run_active" };
     if (this.prewarmController) return { ok: false, reason: "in_flight" };
+    // Warm what the next request will actually send. Its pre-run check compacts
+    // an over-trigger history (rewriting the whole prefix, so warming now is
+    // waste), and its first model step prunes stale tool outputs when due:
+    // apply that same in-place prune now, so the request finds nothing left to
+    // prune and the warmed prefix matches it. Measured with a live A/B: a 700K
+    // session wrote its full history at the 1-h price here, then rewrote it on
+    // the very next request.
+    if (this.prepareContextForPrewarm() === "compaction_due") {
+      return { ok: false, reason: "compaction_due" };
+    }
     // End at the last user/tool message: the next real turn appends a new user
     // message after the trailing assistant reply, and its cache lookback hits
     // the entry written at this boundary. A request must end on a user turn.
@@ -4832,6 +5565,7 @@ export class AgentSession {
         thinking: this.planModeRef.current
           ? clampThinkingForPlanMode(this.thinkingLevel)
           : this.thinkingLevel,
+        ...(modelInfo?.thinkingLevels ? { thinkingLevels: modelInfo.thinkingLevels } : {}),
         apiKey: creds.accessToken,
         baseUrl: this.baseUrl ?? creds.baseUrl,
         accountId: creds.accountId,
@@ -4840,7 +5574,6 @@ export class AgentSession {
         promptCacheKey: this.getPromptCacheKey(),
         supportsImages: modelInfo?.supportsImages,
         supportsVideo: modelInfo?.supportsVideo,
-        userAgent: await getClaudeCliUserAgent(),
         prewarm: true,
         signal: controller.signal,
       });
@@ -4890,7 +5623,7 @@ export class AgentSession {
     }
   }
 
-  private codexShapeSetting(key: "codexResponsesLite" | "codexStrictTools"): CodexShapeSetting {
+  private codexShapeSetting(key: "codexStrictTools"): CodexShapeSetting {
     return this.settingsManager?.get(key) ?? "auto";
   }
 
@@ -4907,8 +5640,7 @@ export class AgentSession {
    * Ordered auth-storage keys the current (provider, model) pair tries, first
    * match wins. Almost always just the provider id; Xiaomi models can prefer
    * one endpoint and fall back to another the user configured instead (e.g.
-   * `mimo-v2.6-pro` prefers the Token Plan, falls back to API Credits; the
-   * API-only `mimo-v2.6-pro-ultraspeed` has no fallback).
+   * every MiMo model prefers the Token Plan, falls back to API Credits).
    */
   private currentAuthStorageKeys(): string[] {
     return getAuthStorageKeys(this.provider, this.model);
@@ -4930,6 +5662,8 @@ export class AgentSession {
     // step leaves background commands running after the app has quit.
     this.stopBackgroundProcesses();
     this.installedWatchStop?.();
+    this.releaseClaudeCodeTranscript?.();
+    this.releaseClaudeCodeTranscript = undefined;
     // Quiesce any in-flight post-turn compaction BEFORE tearing down state:
     // the background compact() snapshots and replaces `this.messages`, so
     // letting it run past this point would checkpoint a near-empty history
@@ -4953,7 +5687,11 @@ export class AgentSession {
     this.stopBackgroundProcesses();
     this.lspManager?.shutdownAll();
     this.debugManager?.shutdown();
-    await Promise.all([this.subAgentManager?.shutdownAll(), this.mcp.manager?.dispose()]);
+    await Promise.all([
+      this.subAgentManager?.shutdownAll(),
+      this.mcp.manager?.dispose(),
+      this.browserManager?.shutdown(),
+    ]);
     await this.extensionLoader.deactivateAll();
     this.setSessionPath("");
     this.eventBus.removeAllListeners();
@@ -4998,11 +5736,14 @@ export class AgentSession {
     // One backward scan for both latest host checkpoints (no full copies).
     let savedCompletionReview: (typeof loaded.entries)[number] | undefined;
     let savedVerification: (typeof loaded.entries)[number] | undefined;
+    let savedClaudeCode: (typeof loaded.entries)[number] | undefined;
     for (let i = loaded.entries.length - 1; i >= 0; i--) {
-      if (savedCompletionReview && savedVerification) break;
+      if (savedCompletionReview && savedVerification && savedClaudeCode) break;
       const entry = loaded.entries[i];
       if (entry?.type !== "custom") continue;
-      if (!savedCompletionReview && entry.kind === COMPLETION_REVIEW_STATE_KIND) {
+      if (!savedClaudeCode && entry.kind === CLAUDE_CODE_SESSION_KIND) {
+        savedClaudeCode = entry;
+      } else if (!savedCompletionReview && entry.kind === COMPLETION_REVIEW_STATE_KIND) {
         savedCompletionReview = entry;
       } else if (!savedVerification && entry.kind === VERIFICATION_STATE_KIND) {
         savedVerification = entry;
@@ -5012,6 +5753,7 @@ export class AgentSession {
       savedCompletionReview?.type === "custom" ? savedCompletionReview.data : null,
     );
     this.verificationTracker.clearBackground();
+    this.checkoutRecord = latestCheckoutRecord(loaded.entries);
     if (savedVerification?.type === "custom") {
       this.verificationGate.restore(savedVerification.data);
     } else {
@@ -5062,6 +5804,12 @@ export class AgentSession {
     // not fail when Anthropic's stricter many-image limit activates later.
     const systemMsg = this.messages[0]; // Already built
     this.messages = [systemMsg, ...loadedMessages];
+    this.reloadUsedTools(loadedMessages);
+    this.claudeCodeSession = parseClaudeCodeSessionState(
+      savedClaudeCode?.type === "custom" ? savedClaudeCode.data : null,
+      loadedMessages,
+    );
+    this.holdClaudeCodeTranscript();
     // Reads recorded for the previous conversation don't carry over.
     this.clearReadTracker?.();
     const normalizedImageCount = await normalizeMessageImages(this.messages);
@@ -5153,6 +5901,15 @@ export class AgentSession {
    */
   private async recordInterruptedRuns(runs: RunJournalEntry[]): Promise<void> {
     for (const run of runs) {
+      // Another app has this chat open and is still running it: not a crash.
+      if (run.pid !== undefined && run.pid !== process.pid && processIsAlive(run.pid)) {
+        log("WARN", "session", "Unfinished run belongs to another live process; left open", {
+          generation: String(run.generation),
+          startedAt: run.startedAt,
+          pid: String(run.pid),
+        });
+        continue;
+      }
       log("WARN", "session", "Restored a session with an unfinished run", {
         generation: String(run.generation),
         startedAt: run.startedAt,
@@ -5180,12 +5937,14 @@ export class AgentSession {
     // Transient sessions (subagent spawns) have no session file — skip.
     if (!this.sessionPath) return;
     const entryId = crypto.randomUUID();
+    // The cache-anchor hint only holds for the live run; never store it.
+    const { cacheAnchor: _cacheAnchor, ...stored } = message;
     const entry: MessageEntry = {
       type: "message",
       id: entryId,
       parentId: this.currentLeafId,
       timestamp: new Date().toISOString(),
-      message,
+      message: stored as Message,
     };
     await this.sessionManager.appendEntry(this.sessionPath, entry);
     this.currentLeafId = entryId;

@@ -51,7 +51,7 @@ const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
  * interruptible tool that ignores its AbortSignal gets this long to settle
  * before the loop records it as interrupted and moves on without it.
  */
-const PREEMPT_GRACE_MS = 500;
+export const PREEMPT_GRACE_MS = 500;
 
 /** Result text for a tool call cut short by a mid-run steering message. */
 export const STEER_INTERRUPTED_TEXT = "Interrupted: the user sent a new message.";
@@ -62,17 +62,11 @@ export const STEER_INTERRUPTED_TEXT = "Interrupted: the user sent a new message.
  */
 const ATOMIC_TOOL_NAMES = new Set(["edit", "write", "multi_edit", "apply_patch", "notebook_edit"]);
 
-function isInterruptibleTool(tool: AgentTool | undefined, name: string): boolean {
+export function isInterruptibleTool(tool: AgentTool | undefined, name: string): boolean {
   if (tool?.interruptible !== undefined) return tool.interruptible;
   return !ATOMIC_TOOL_NAMES.has(name);
 }
 
-/**
- * Label a tool result cut short by a steering message. The result becomes an
- * error, and Anthropic rejects an error tool_result holding anything but text
- * (a 400 that repeats on every later request), so image/video blocks in the
- * partial output (a screenshot, a read of a PNG) are dropped here and counted.
- */
 export function markSteerInterrupted(record: ToolExecutionRecord): ToolExecutionRecord {
   const content = record.content;
   let next: ToolResultContent;
@@ -81,12 +75,9 @@ export function markSteerInterrupted(record: ToolExecutionRecord): ToolExecution
       ? `${STEER_INTERRUPTED_TEXT}\nPartial output:\n${content}`
       : STEER_INTERRUPTED_TEXT;
   } else {
-    const texts = content.filter((block) => block.type === "text");
-    const dropped = content.length - texts.length;
-    const note = dropped > 0 ? `\n[${dropped} image(s) dropped]` : "";
     next = [
-      { type: "text" as const, text: `${STEER_INTERRUPTED_TEXT}${note}\nPartial output:` },
-      ...texts,
+      { type: "text" as const, text: `${STEER_INTERRUPTED_TEXT}\nPartial output:` },
+      ...content,
     ];
   }
   return { toolCallId: record.toolCallId, content: next, isError: true };
@@ -394,10 +385,6 @@ export function classifyOverload(
     return "provider_error";
   }
   return null;
-}
-
-export function isOverloaded(err: unknown): boolean {
-  return classifyOverload(err) !== null;
 }
 
 /**
@@ -1050,13 +1037,13 @@ export async function* agentLoop(
         // let the provider report the real auth error.
         let liveApiKey = options.apiKey;
         let liveAccountId = options.accountId;
-        let liveProjectId = options.projectId;
         if (options.resolveCredentials) {
           try {
             const fresh = await options.resolveCredentials();
             liveApiKey = fresh.apiKey;
-            if (fresh.accountId !== undefined) liveAccountId = fresh.accountId;
-            if (fresh.projectId !== undefined) liveProjectId = fresh.projectId;
+            // The account belongs to the credential: a ChatGPT plan that fell
+            // back to an OpenAI API key must drop it, or the key rides the plan route.
+            liveAccountId = fresh.accountId;
           } catch (credErr) {
             diag("credential_refresh_failed", {
               error: (credErr instanceof Error ? credErr.message : String(credErr)).slice(0, 200),
@@ -1122,24 +1109,22 @@ export async function* agentLoop(
               maxTokens: clampOutputTokens(ceilingKey, options.maxTokens),
               temperature: options.temperature,
               thinking: options.thinking,
+              thinkingLevels: options.thinkingLevels,
               apiKey: liveApiKey,
               baseUrl: options.baseUrl,
               signal,
               accountId: liveAccountId,
               transportSessionId: options.transportSessionId,
-              projectId: liveProjectId,
               cacheRetention: options.cacheRetention,
               // A hedge duplicates an already-observed request; observe it once.
               onContextPrepared: arm === "primary" ? options.onContextPrepared : undefined,
               promptCacheKey: options.promptCacheKey,
               serviceTier: options.serviceTier,
-              responsesLite: options.responsesLite,
               strictTools: options.strictTools,
               supportsImages: options.supportsImages,
               supportsVideo: options.supportsVideo,
               compaction: options.compaction,
               clearToolUses: options.clearToolUses,
-              userAgent: options.userAgent,
               defaultHeaders: options.defaultHeaders,
               providerOptions: options.providerOptions,
               fetch: options.fetch,
@@ -1313,6 +1298,9 @@ export async function* agentLoop(
             yield {
               type: "toolcall_delta" as const,
               chars: chunkChars,
+              toolCallId: event.id,
+              name: event.name,
+              argsDelta: event.argsJson ?? "",
             };
           }
           lastYieldEndTime = Date.now();

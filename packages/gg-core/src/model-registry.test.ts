@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { FAST_MODE_SUFFIX, resolveFastModeModel } from "@kenkaiiii/gg-ai";
-import { XIAOMI_CREDITS_KEY } from "./auth-storage.js";
+import { GLM_CODING_PLAN_KEY, XIAOMI_CREDITS_KEY } from "./auth-storage.js";
 import {
   MODELS,
   type ModelInfo,
@@ -32,6 +32,8 @@ const PROVIDERS = [
   "deepseek",
   "openrouter",
   "huggingface",
+  "opencode",
+  "opencode-go",
   "sakana",
   "xai",
 ] as const;
@@ -88,9 +90,11 @@ describe("model registry invariants", () => {
   it("registers fast-mode entries as the same model as their base, wired in gg-ai", () => {
     const fastIds = MODELS.filter((m) => m.id.endsWith(FAST_MODE_SUFFIX)).map((m) => m.id);
     expect(fastIds).toEqual([
+      "claude-fable-5-2-fast",
       "claude-opus-5-5-fast",
-      "gpt-6-astra-fast",
-      "gpt-6.1-sol-fast",
+      "gpt-6.2-astra-fast",
+      "gpt-6.2-sol-fast",
+      "gpt-6.1-terra-fast",
       "gpt-6-luna-fast",
     ]);
     for (const id of fastIds) {
@@ -106,20 +110,22 @@ describe("model registry invariants", () => {
     }
     // Claude fast mode spends real money (usage credits); Codex fast spends plan allowance.
     expect(getModel("claude-opus-5-5-fast")?.billing?.paid).toBe(true);
-    expect(getModel("gpt-6.1-sol-fast")?.billing?.paid).toBe(false);
+    expect(getModel("gpt-6.2-sol-fast")?.billing?.paid).toBe(false);
     // Only a real-money tier is ever stripped back to the standard model.
     expect(isPaidModel("claude-opus-5-5-fast")).toBe(true);
     expect(withoutPaidTier("claude-opus-5-5-fast")).toBe("claude-opus-5-5");
-    expect(withoutPaidTier("gpt-6.1-sol-fast")).toBe("gpt-6.1-sol-fast");
+    expect(isPaidModel("claude-fable-5-2-fast")).toBe(true);
+    expect(withoutPaidTier("claude-fable-5-2-fast")).toBe("claude-fable-5-2");
+    expect(withoutPaidTier("gpt-6.2-sol-fast")).toBe("gpt-6.2-sol-fast");
     expect(withoutPaidTier("claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
     expect(withoutPaidTier("not-a-model")).toBe("not-a-model");
     // Compaction summaries never land on a fast (premium) tier.
-    expect(getSummaryModel("openai", "gpt-6.1-sol-fast").id).toBe("gpt-6-luna");
+    expect(getSummaryModel("openai", "gpt-6.2-sol-fast").id).toBe("gpt-6-luna");
     expect(getSummaryModel("anthropic", "claude-opus-5-5-fast").id).toBe("claude-sonnet-5-5");
   });
 
-  it("treats MiMo UltraSpeed as real money and strips it back to MiMo-V2.6-Pro", () => {
-    // UltraSpeed only runs on pay-per-token API Credits, never the Token Plan.
+  it("treats MiMo UltraSpeed as a paid tier and strips it back to MiMo-V2.6-Pro", () => {
+    // 10x Token Plan credits, or per-token API Credits: never carried silently.
     expect(isPaidModel("mimo-v2.6-pro-ultraspeed")).toBe(true);
     expect(withoutPaidTier("mimo-v2.6-pro-ultraspeed")).toBe("mimo-v2.6-pro");
     expect(isPaidModel("mimo-v2.6-pro")).toBe(false);
@@ -261,7 +267,7 @@ describe("getSummaryModel when the catalog changes", () => {
   });
 
   it.each([
-    ["openai", "gpt-6-luna", "gpt-6.1-sol"],
+    ["openai", "gpt-6-luna", "gpt-6.2-sol"],
     ["glm", "glm-5.3-flash", "glm-5.3"],
     ["deepseek", "deepseek-flash", "deepseek-v4-pro"],
   ] as const)(
@@ -300,12 +306,12 @@ describe("getSummaryModel when the catalog changes", () => {
   });
 });
 
-describe("GPT-6.1 Sol", () => {
-  it("replaces GPT-6 Sol in the catalog and OpenAI defaults", () => {
-    const model = getModel("gpt-6.1-sol");
+describe("GPT-6.2 Sol", () => {
+  it("replaces GPT-6.1 Sol in the catalog and OpenAI defaults", () => {
+    const model = getModel("gpt-6.2-sol");
     expect(model).toEqual({
-      id: "gpt-6.1-sol",
-      name: "GPT-6.1 Sol",
+      id: "gpt-6.2-sol",
+      name: "GPT-6.2 Sol",
       provider: "openai",
       contextWindow: 1_050_000,
       codexContextWindow: 272_000,
@@ -323,18 +329,28 @@ describe("GPT-6.1 Sol", () => {
   });
 });
 
+describe("GPT-6.2 Astra", () => {
+  it("replaces GPT-6 Astra and retires the 6.1 Sol ids", () => {
+    expect(getModel("gpt-6.2-astra")?.name).toBe("GPT-6.2 Astra");
+    expect(getModel("gpt-6.2-astra-fast")?.billing).toBeDefined();
+    for (const retired of ["gpt-6-astra", "gpt-6-astra-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast"]) {
+      expect(getModel(retired), `${retired} retired`).toBeUndefined();
+    }
+  });
+});
+
 describe("model registry context windows", () => {
   it.each([
-    ["gpt-6-astra", 1_050_000],
-    ["gpt-6.1-sol", 1_050_000],
+    ["gpt-6.2-astra", 1_050_000],
+    ["gpt-6.2-sol", 1_050_000],
     ["gpt-6-luna", 1_050_000],
   ] as const)("uses the %s public API context window without an OAuth account", (model, limit) => {
     expect(getContextWindow(model, { provider: "openai" })).toBe(limit);
   });
 
   it.each([
-    ["gpt-6-astra", 272_000],
-    ["gpt-6.1-sol", 272_000],
+    ["gpt-6.2-astra", 272_000],
+    ["gpt-6.2-sol", 272_000],
     ["gpt-6-luna", 272_000],
   ] as const)("uses the %s Codex product window for OpenAI OAuth", (model, limit) => {
     const options = { provider: "openai" as const, accountId: "acct_123" };
@@ -353,7 +369,7 @@ describe("model registry context windows", () => {
   });
 
   it("keeps the generic tool-output allowance outside Codex OAuth", () => {
-    expect(getToolResultCharLimit("gpt-6.1-sol", { provider: "openai" })).toBeUndefined();
+    expect(getToolResultCharLimit("gpt-6.2-sol", { provider: "openai" })).toBeUndefined();
     expect(
       getToolResultCharLimit("claude-sonnet-5-5", {
         provider: "anthropic",
@@ -392,21 +408,29 @@ describe("model registry context windows", () => {
       contextWindow: 262_144,
       maxThinkingLevel: "high",
     });
-    // K2.8 Preview only exists on the Kimi sign-in endpoint, and is never
+    // K2.8 Preview only exists on the Kimi Code plan endpoint, and is never
     // mislabelled with the K2.7 name it replaced behind the rolling alias.
     expect(getModel("kimi-for-coding")).toMatchObject({
       name: "Kimi K2.8 Preview",
       contextWindow: 1_048_576,
       maxThinkingLevel: "max",
-      authStorageKeys: ["moonshot-oauth"],
+      authStorageKeys: ["kimi-code"],
     });
-    expect(getAuthStorageKeys("moonshot", "kimi-for-coding")).toEqual(["moonshot-oauth"]);
+    expect(getAuthStorageKeys("moonshot", "kimi-for-coding")).toEqual(["kimi-code"]);
+    // The other Kimi models take the plan key first, then a Moonshot key.
+    for (const id of ["kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"]) {
+      expect(getAuthStorageKeys("moonshot", id), id).toEqual(["kimi-code", "moonshot"]);
+    }
+    expect(getAuthStorageKeys("gemini", "gemini-3.8-flash")).toEqual(["gemini-api"]);
     expect(getContextWindow("kimi-k3", { provider: "moonshot" })).toBe(1_048_576);
   });
 
-  it("starts Kimi K3 at the endpoint's declared default effort, kimi-code-style", () => {
-    // Kimi For Coding OAuth endpoint declares default_effort "high" …
+  it("starts Kimi K3 at the endpoint's declared default effort", () => {
+    // The Kimi Code plan endpoint (either host) declares default_effort "high" …
     expect(getDefaultThinkingLevel("kimi-k3", { baseUrl: "https://api.kimi.com/coding/v1" })).toBe(
+      "high",
+    );
+    expect(getDefaultThinkingLevel("kimi-k3", { baseUrl: "https://api.kimi.ai/coding/v1" })).toBe(
       "high",
     );
     // … the public Moonshot API declares "max" …
@@ -431,20 +455,20 @@ describe("model registry context windows", () => {
 
   it("starts Codex models at their catalog default, not the ladder ceiling", () => {
     // openai/codex models.json `default_reasoning_level`: the deep-reasoning
-    // models (Astra, GPT-6.1 Sol) ship "low", GPT-6 Luna "medium". Defaulting to
+    // models (Astra, GPT-6.2 Sol) ship "low", GPT-6 Luna "medium". Defaulting to
     // maxThinkingLevel made fresh Astra sessions reason at max effort.
-    expect(getDefaultThinkingLevel("gpt-6-astra")).toBe("low");
-    expect(getDefaultThinkingLevel("gpt-6.1-sol")).toBe("low");
+    expect(getDefaultThinkingLevel("gpt-6.2-astra")).toBe("low");
+    expect(getDefaultThinkingLevel("gpt-6.2-sol")).toBe("low");
     expect(getDefaultThinkingLevel("gpt-6-luna")).toBe("medium");
     // Ceilings are unchanged — users can still opt up.
-    expect(getModel("gpt-6-astra")?.maxThinkingLevel).toBe("ultra");
+    expect(getModel("gpt-6.2-astra")?.maxThinkingLevel).toBe("ultra");
     expect(getModel("gpt-6-luna")?.maxThinkingLevel).toBe("max");
   });
 
-  it("pairs GLM-5.3 with its Flash sibling, both at a max thinking ceiling", () => {
+  it("defaults GLM to 5.4, keeping 5.3 and its Flash sibling, all at a max thinking ceiling", () => {
     expect(getDefaultModel("glm")).toMatchObject({
-      id: "glm-5.3",
-      name: "GLM-5.3",
+      id: "glm-5.4",
+      name: "GLM-5.4",
       provider: "glm",
       contextWindow: 1_000_000,
       maxOutputTokens: 131_072,
@@ -462,11 +486,12 @@ describe("model registry context windows", () => {
       costTier: "low",
       maxThinkingLevel: "max",
     });
-    // Only the 5.3 pair ships: the older ids route to strictly worse coding for
+    // GLM-5.4 joins the 5.3 pair; the older ids route to strictly worse coding for
     // the same plan quota, and the coding endpoint already answers glm-5.2
     // requests as glm-5.3. Saved sessions on any of them fall back to the
     // provider default.
     expect(getModelsForProvider("glm").map((model) => model.id)).toEqual([
+      "glm-5.4",
       "glm-5.3",
       "glm-5.3-flash",
     ]);
@@ -476,6 +501,22 @@ describe("model registry context windows", () => {
     // Flash is the cheap sibling, so summary routing drops to it instead of
     // paying 5.3 rates for compaction.
     expect(getSummaryModel("glm", "glm-5.3").id).toBe("glm-5.3-flash");
+    expect(getSummaryModel("glm", "glm-5.4").id).toBe("glm-5.3-flash");
+  });
+
+  it("runs GLM-5.4 on a Coding Plan key only, natively multimodal", () => {
+    expect(getModel("glm-5.4")).toMatchObject({
+      name: "GLM-5.4",
+      contextWindow: 1_000_000,
+      supportsImages: true,
+      maxThinkingLevel: "max",
+    });
+    expect(getDefaultThinkingLevel("glm-5.4")).toBe("max");
+    // Each endpoint serves a different flagship: 5.4 only on the plan, 5.3
+    // only pay-per-token. Flash runs on either, plan first.
+    expect(getAuthStorageKeys("glm", "glm-5.4")).toEqual([GLM_CODING_PLAN_KEY]);
+    expect(getAuthStorageKeys("glm", "glm-5.3")).toEqual(["glm"]);
+    expect(getAuthStorageKeys("glm", "glm-5.3-flash")).toEqual([GLM_CODING_PLAN_KEY, "glm"]);
   });
 
   it("defaults xAI to Grok 4.7 alone, retiring the superseded 4.6/4.5 ids", () => {
@@ -499,16 +540,20 @@ describe("model registry context windows", () => {
     }
   });
 
-  it("defaults MiniMax to the multimodal M3 with a 1M context window", () => {
+  it("defaults MiniMax to M3.1 Flash, the model plan keys cover, and keeps M3", () => {
     expect(getDefaultModel("minimax")).toMatchObject({
-      id: "MiniMax-M3",
-      name: "MiniMax M3",
+      id: "MiniMax-M3.1-Flash",
+      name: "MiniMax M3.1 Flash",
       provider: "minimax",
       contextWindow: 1_000_000,
       supportsImages: true,
       supportsVideo: true,
+      maxThinkingLevel: "max",
     });
-    expect(getModelsForProvider("minimax").map((model) => model.id)).toEqual(["MiniMax-M3"]);
+    expect(getModelsForProvider("minimax").map((model) => model.id)).toEqual([
+      "MiniMax-M3.1-Flash",
+      "MiniMax-M3",
+    ]);
     expect(getContextWindow("MiniMax-M3", { provider: "minimax" })).toBe(1_000_000);
   });
 
@@ -550,9 +595,12 @@ describe("model registry context windows", () => {
     expect(getAuthStorageKey("xiaomi", "mimo-v2.6-pro")).toBe("xiaomi");
   });
 
-  it("mimo-v2.6-pro-ultraspeed is API-Credits only, with no Token Plan fallback", () => {
-    expect(getAuthStorageKeys("xiaomi", "mimo-v2.6-pro-ultraspeed")).toEqual([XIAOMI_CREDITS_KEY]);
-    expect(getAuthStorageKey("xiaomi", "mimo-v2.6-pro-ultraspeed")).toBe(XIAOMI_CREDITS_KEY);
+  it("mimo-v2.6-pro-ultraspeed runs on the Token Plan, falling back to API Credits", () => {
+    expect(getAuthStorageKeys("xiaomi", "mimo-v2.6-pro-ultraspeed")).toEqual([
+      "xiaomi",
+      XIAOMI_CREDITS_KEY,
+    ]);
+    expect(getAuthStorageKey("xiaomi", "mimo-v2.6-pro-ultraspeed")).toBe("xiaomi");
   });
 
   it("registers a Code Assist-supported Gemini default", () => {
@@ -564,12 +612,23 @@ describe("model registry context windows", () => {
     // New public GA releases are opt-in: retain the working OAuth default.
     expect(getModelsForProvider("gemini").map((model) => model.id)).toEqual([
       "gemini-3.1-flash-lite",
+      "gemini-4-hydrogen",
+      "gemini-4-argon",
+      "gemini-4-carbon",
       "gemini-3.8-flash",
+      "gemini-3.6-flash",
       "gemini-3.5-flash-lite",
       "gemini-3-flash",
       "gemini-3.1-pro-preview",
     ]);
-    for (const id of ["gemini-3.8-flash", "gemini-3.5-flash-lite"]) {
+    for (const id of [
+      "gemini-4-hydrogen",
+      "gemini-4-argon",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite",
+    ]) {
       expect(getModel(id)).toMatchObject({
         contextWindow: 1_048_576,
         maxOutputTokens: 65_536,
@@ -729,5 +788,21 @@ describe("runtime model registry", () => {
     registerRuntimeModels([local]);
 
     expect(getDefaultModel("local")).toBe(local);
+  });
+});
+
+describe("GPT-6.1 Terra", () => {
+  it("matches the Codex catalog: 500K Codex window, low default, Ultra ladder", () => {
+    expect(getModel("gpt-6.1-terra")).toMatchObject({
+      provider: "openai",
+      contextWindow: 1_050_000,
+      codexContextWindow: 500_000,
+      defaultThinkingLevel: "low",
+      maxThinkingLevel: "ultra",
+      costTier: "medium",
+    });
+    expect(getModel("gpt-6.1-terra-fast")?.billing).toBeDefined();
+    // Sol stays the OpenAI default.
+    expect(getDefaultModel("openai").id).toBe("gpt-6.2-sol");
   });
 });

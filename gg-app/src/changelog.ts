@@ -22,6 +22,356 @@ export interface ChangelogEntry {
 /** Newest first. Prepended by the `/release` flow. */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.121.2",
+    date: "2026-11-27",
+    items: [
+      "Your `Security audit` just got a serious upgrade. I now hunt the bugs that actually cost small teams money: unsigned webhooks, coupons and credits spent twice, private pages a CDN can cache for strangers, and sign-ins that hijack accounts by email. Anything I cannot prove from your code alone goes on a separate `needs validation` list with the exact check to run, so your report stays real findings only.",
+      "Running me on your `Claude` sign-in? You now watch files take shape live as I write them, just like on every other model.",
+    ],
+  },
+  {
+    version: "0.121.1",
+    date: "2026-11-27",
+    items: [
+      'I finally learned when to just talk. While you are asking questions or thinking out loud, I answer and let you lead: no surprise `question cards`, no "want me to...?" nudges and no jumping into `plan mode` before you are ready. You decide when it is time to build.',
+    ],
+  },
+  {
+    version: "0.121.0",
+    date: "2026-11-24",
+    items: [
+      "Every window can now live on its own branch. Open the `Branches` tab in the Git panel and pick one: if another window shares the folder, I give this window its own worktree with your `.env` files copied over, so nobody steps on anyone. Home lists your worktrees, and I always ask before removing one that would lose work.",
+      "Long sessions just got cheaper. When you steer me `mid-run`, I keep going instead of re-sending the whole conversation, and I stopped warming up history that was about to be trimmed anyway. Less waste on every big chat.",
+      "I moved GG onto `Node 24` and upgraded my PDF reader, so documents full of images and Asian-language text come through cleaner, and TypeScript checks now run on the newest language server.",
+      "No more endless spinners. If the engine ever gets stuck, the app lets go after `5 minutes` instead of waiting forever, and Settings opens snappier because the `About` page only loads when you visit it.",
+      "After a long chat gets compacted, I still remember the calls you made when I asked you questions, and I never mistake `Autopilot` answers for your own.",
+    ],
+  },
+  {
+    version: "0.120.0",
+    date: "2026-11-23",
+    items: [
+      "`GLM-5.4` just landed and it is now your default GLM. Connect a `GLM Coding Plan` key and it runs on your plan, writing about half again as fast as 5.3 and reading your screenshots by itself. Pay-per-token Z.AI keys still work too, and the picker greys out whichever model your key can't run, so nothing fails by surprise.",
+      "GLM sessions start lighter. On GLM-5.4 and 5.3-Flash I skip the extra Z.AI helper servers entirely and use my own web search and fetch tools, so there is less to launch and less clutter for the model.",
+      "GLM-5.3 keeps working after Z.AI changed it under the hood. It now only takes `low`, `high` or `max` thinking, so I offer exactly those and quietly fix any older setting instead of letting it error.",
+      "The browser tool fixes itself after updates. If its Chromium build goes missing, I download the right one the first time you need it instead of failing.",
+    ],
+  },
+  {
+    version: "0.119.0",
+    date: "2026-11-22",
+    items: [
+      "Your chat input is calm again. I removed the `cache may have expired` strip that kept nagging you after every restart and model switch. Compacting early never actually saved you anything there, so I now quietly trim old tool output on my own and leave your input alone.",
+      "Skills from your other coding agents now just work. I read the shared `.agents/skills` folders that Codex, Amp and friends use, and a skill marked manual-only stays put until you ask for it by name. Your own `.gg/skills` still win if two share a name.",
+      "My built-in safety skills got a fresh brain for December. They know the newest privacy and AI rules landing in the next few weeks, the new `OWASP 2026` AI security list and `Postgres 19`, so the guardrails I build into your app match today, not last month.",
+    ],
+  },
+  {
+    version: "0.118.0",
+    date: "2026-11-21",
+    items: [
+      '`Continue with ChatGPT` now works with every ChatGPT account and workspace you have. Pick `Use a different account or workspace` and I set GG Coder up for it, instead of hitting the old "only available to members of its workspace" wall.',
+      "The activity bar got a glow-up. Every step now has its own pixel glyph, from thinking to editing to running checks, and your token count is exact and rolls up live, like `25,734 tok`. The timer and token boxes never jump around, and a tick only shows when checks actually passed.",
+      "Speed-up jobs finish way sooner. When you ask me to make slow code fast, I now prove the new version matches on thousands of small inputs instead of re-running your slow original for minutes. My speed-up benchmark task usually took `150s` and now mostly wraps in under a minute.",
+      "`MiMo UltraSpeed` now runs on your Xiaomi Token Plan. Pro and Max plans use it at `10x` credits, and API Credits still work as a fallback.",
+      "Light mode now wears `Racing Red` to match dark mode, with deeper red text that stays easy to read on every surface.",
+      "Linux updates on Fedora and other `.rpm` installs just work again. I install them myself now, so newer RPM versions stop refusing the update.",
+    ],
+  },
+  {
+    version: "0.117.1",
+    date: "2026-11-20",
+    items: [
+      "The helpers GG Coder sends off now think as hard as you set it to. They used to drop to the `lowest` thinking level whatever you picked, so research, reviews and side tasks now get the same brainpower as your main chat.",
+      "`/commit` reviews are the real deal now. The reviewer reads every line of your changes and has to list each file it checked before it can call things clear. I put it through a change that used to sail through in `6 seconds`, and it caught a real bug.",
+      "Ask me a question and you get the full answer first. If I need to ask you something back, it comes after the answer, so you always have what you need to pick.",
+    ],
+  },
+  {
+    version: "0.117.0",
+    date: "2026-11-19",
+    items: [
+      "GG Coder now tests your app in a real `browser`. It opens your dev server, clicks through, fills in forms, checks the results and grabs screenshots in a single go, and any console errors or failed requests get flagged automatically. I tuned it so a whole flow takes about `half the turns` it used to, so you get a checked, working UI back faster.",
+    ],
+  },
+  {
+    version: "0.116.0",
+    date: "2026-11-18",
+    items: [
+      "Google's Gemini 4 family is here. `Gemini 4 Hydrogen` is the fast everyday one (free tier too), `Gemini 4 Argon` and `Gemini 4 Carbon` bring the heavy reasoning, and all three read a `1M` token window with images and video. `Gemini 3.6 Flash` joins them as the new Flash, so add your Gemini key and pick one.",
+    ],
+  },
+  {
+    version: "0.115.0",
+    date: "2026-11-18",
+    items: [
+      "OpenAI's newest brains just landed. `GPT-6.2 Astra` is their most capable model yet, now cheaper to run, and `GPT-6.2 Sol` is your new OpenAI default for everyday coding. Both come with Fast mode and the full reasoning dial up to `ultra`, so just pick them and go.",
+      "Hit a ChatGPT usage wall that made no sense? I fixed that. ChatGPT lets you cap how much GG Coder can use, and when that cap stops you I now say so plainly and give you a `Manage usage` button that takes you straight to the switch. One click and you're coding again.",
+    ],
+  },
+  {
+    version: "0.114.0",
+    date: "2026-11-17",
+    items: [
+      "Meet `Live Preview`. Open it from the `More` panel and your running web app pops up in your browser with GG's chat right on the page. Right-click any button, card or heading and ask GG to change it. No dev server running yet? I start it for you in one click.",
+      "Typing feels calmer. I fixed the tiny jump when you cleared your message, so the box stays perfectly still when you delete everything.",
+    ],
+  },
+  {
+    version: "0.113.1",
+    date: "2026-11-15",
+    items: [
+      "Running models on `llama.cpp` now just works with images. I check whether your model can see before sending a screenshot or picture, so vision models get them and text-only ones never choke on them.",
+    ],
+  },
+  {
+    version: "0.113.0",
+    date: "2026-11-15",
+    items: [
+      "`Autopilot` now handles its own questions. When GG Coder stops to ask you something, Ken answers it for you and you see exactly what he picked. Anything that really needs you, he leaves on the card with a one-line reason, so you never come back to a run that's stuck waiting.",
+      "`/init` now writes a lean, sharp project file. I cut it down to just the traps your agent would actually fall into, so every chat carries less baggage and stays focused on your task.",
+      "The `Checklist` git and CI checks now walk you through fixing branch protection and hardening your workflows right in the chat, and the slash command trophy unlocks after `3` commands instead of 5.",
+    ],
+  },
+  {
+    version: "0.112.1",
+    date: "2026-11-14",
+    items: [
+      "No more surprise `Sign in with Claude` nags. If the Claude Code engine ever goes missing, I quietly fetch it again and keep you working, and GG Coder now plays nicely with your other apps that share it, so they stop knocking each other's copy out.",
+    ],
+  },
+  {
+    version: "0.112.0",
+    date: "2026-11-14",
+    items: [
+      "Your critters now put on a real show. They drop in by `parachute`, hatch out of eggs and tumble from a flying saucer, and when a mean monster stomps in, `Ken` himself turns up to knock it flat while the whole crowd cheers.",
+      "Hover any critter and a little `name tag` pops up with who it is and exactly what it's working on right now. Click one and the tag stays up for a moment, in your chat and on the farm.",
+      "Four new faces joined the gang: a penguin, a bunny, a capybara and an alien. That makes `19` critters, and your Home screen now rotates a fresh crew of `9`, so it never looks the same twice.",
+      "The `Goals` farm has visitors. A saucer swoops in to pinch a daikon, a monster rattles the gate, and little Ken powers up to send it packing. Your workers can now arrive by saucer and float home on a `lantern`.",
+      "The `Prompt Enhancer` keeps its highlights when you tweak the draft. Fix one word and every other corrected term stays lit, tooltip and all, right through to the message you send.",
+    ],
+  },
+  {
+    version: "0.111.2",
+    date: "2026-11-13",
+    items: [
+      "Your chat now stays perfectly still when you send a message while I'm working. No more jumping up and snapping back. The `queued` label floats calmly above your message and fades away the moment I pick it up, and every queued message gets its own `x` right there in the chat, so cancelling the exact one you want takes a single click.",
+    ],
+  },
+  {
+    version: "0.111.1",
+    date: "2026-11-13",
+    items: [
+      "I tightened up the engine under the hood. When you add a tool server, every open window now picks it up in a steady, predictable order, and the `web_fetch` engine got a new safety hook that checks every redirect before following it. Same GG Coder, just more solid.",
+    ],
+  },
+  {
+    version: "0.111.0",
+    date: "2026-11-13",
+    items: [
+      "Adding tools from Claude Code is now pure copy and paste. Put a `!` in front of any `claude mcp add` line, send it, and GG Coder sets the server up for itself. It loads straight into every open window, no restart needed.",
+      "`Add folder` and `Remove folder` now live right in the More panel, in both Code and Chat. Point GG Coder at a second folder, like your docs or another repo, and drop it again with one click.",
+      "GG Coder now knows its own app inside out. Ask it how anything works, from `Autopilot` to your settings, and you get a straight answer in Code or Chat.",
+      "When GG Coder asks you to pick, it now gives you the answer first. A line or two of real context, then the choices, so you always know what you're clicking.",
+    ],
+  },
+  {
+    version: "0.110.3",
+    date: "2026-11-13",
+    items: [
+      "Typing in the composer feels smoother than ever. When you delete back down to `one line`, the box now glides down in a single smooth motion instead of jumping for a split second. Pure butter.",
+      "Your download just went on a diet. GG Coder was quietly carrying about `180 MB` of AI engine files built for other kinds of computers. I now keep only the ones your machine actually runs, so installs are leaner and Apple silicon Macs see a true native app.",
+    ],
+  },
+  {
+    version: "0.110.2",
+    date: "2026-11-12",
+    items: [
+      "`Continue with ChatGPT` now signs you in on the first go. If OpenAI turns down the very first sign-in code, I quietly retry once the way OpenAI recommends, so you land straight in your chat instead of on an `invalid_grant` error. Cancelling now frees things up instantly, so you can try again right away.",
+      "I gave GG Coder a deep spring clean. Nearly `3,000` lines of old code and two unused libraries are gone, so the app you download is leaner and there's less that can ever go wrong.",
+    ],
+  },
+  {
+    version: "0.110.1",
+    date: "2026-11-11",
+    items: [
+      "Dark mode has a brand new look, and I call it `Obsidian`. Deep near-black surfaces with a soft sheen, cool `Ice Grey` text, and a bold `Racing Red` accent on the buttons that matter. Light mode stays exactly as you know it.",
+      "Running all your `Tasks` in one go is now rock solid. A message you send between two tasks waits its turn and runs right after the last one, instead of crashing into the next task, and a new session can no longer cut in halfway.",
+    ],
+  },
+  {
+    version: "0.110.0",
+    date: "2026-11-11",
+    items: [
+      "Your `OpenCode Go` subscription now plugs straight into GG Coder. Paste your OpenCode API key under AI Providers and pick from models like `Kimi K3` and `GLM-5.3`, with the model list keeping itself fresh. Pay-as-you-go OpenCode credits work the same way. This one is brand new, so tell me if a model misbehaves.",
+    ],
+  },
+  {
+    version: "0.109.1",
+    date: "2026-11-11",
+    items: [
+      "The chat now moves like one smooth sheet. When the message box grows, a `Deck` panel opens, or you answer a question, your messages glide to their new spot instead of jumping there in a single frame. I also fixed a sneaky bug that could nudge a pinned chat up by `330px` and stop it following the reply.",
+      "Chats on your `Claude` subscription pick up where you left off far more reliably. If an old conversation's saved state has gone missing, I now rebuild it from your own history instead of failing, the tools that chat was using come back with it, and long summaries no longer get cut off mid-stream.",
+      "Long sessions waste fewer tokens. I made the cleanup of old tool output much pickier about when it runs, so your cache stays warm for longer and you spend less re-reading the same conversation.",
+    ],
+  },
+  {
+    version: "0.109.0",
+    date: "2026-11-10",
+    items: [
+      "`Claude Fable 5.2` is here, and it is cheaper and faster to pick up. I added it with a full `1M` context window, and there is a `Fable 5.2 Fast` option when you want answers up to `2.5x` quicker. It replaces Fable 5.1 in the picker, and `xhigh` thinking now works on it.",
+      "Updates can no longer fail in silence. If an install does not go through, I now show an `Update failed` bar with `Retry` and a one-click manual download, so you are never left staring at nothing.",
+    ],
+  },
+  {
+    version: "0.108.2",
+    date: "2026-11-09",
+    items: [
+      "Marathon chats on your `Claude subscription` now stay lean. I taught GG Coder to tidy up long conversations at `400k` tokens, just like every other model, so your sessions stay fast and focused instead of ballooning until they are nearly full.",
+    ],
+  },
+  {
+    version: "0.108.1",
+    date: "2026-11-09",
+    items: [
+      "Skip a question card and just reply with a `screenshot`, and Claude reads it all in one go. No more stray `Awaiting the user's next message` lines sneaking into your chat before the real answer.",
+    ],
+  },
+  {
+    version: "0.108.0",
+    date: "2026-11-09",
+    items: [
+      "Every mode now has its own skills. Drop one into `GG Chat` and all three chat agents can use it, drop one into `GG Motion` for your videos, and your coding skills stay in code. Just ask for a new skill: the agent knows exactly where it goes, and in code mode it asks whether it's for `this project` or every project.",
+      "Your chats now live in their own tidy `GG Chat` folder, and every chat window is named after what you asked, so you can tell your conversations apart at a glance. Your older chats are all still right there.",
+      "Replies never run into each other anymore. When Claude answers twice in a row, each answer gets its own clean bubble instead of mashing together mid-sentence.",
+    ],
+  },
+  {
+    version: "0.107.1",
+    date: "2026-11-09",
+    items: [
+      "When Claude asks you a question with a choice card, you can now just type your answer instead. It reads your reply on the spot and gets right back to work, no more `I'll wait for your message` stalls.",
+      "Your messages cut straight through again on your `Claude` subscription. Send one while Claude is sitting on a long wait and it stops within a blink to answer you, and a message you fire off mid-answer always gets its own reply instead of vanishing.",
+      "Connecting `Anthropic` now speaks plain app. If a sign-in hiccups you get a clear try-again message, never a terminal command you can't run.",
+    ],
+  },
+  {
+    version: "0.107.0",
+    date: "2026-11-08",
+    items: [
+      "Home now has a `Weekly poll`, and you get a say in what I build next. Pick the feature you want most, watch the bars fill as everyone votes, and change your mind any time that week. Your vote is anonymous.",
+      "Claude on your subscription now stays warm between messages. I keep one live `Claude Code` session per chat instead of starting fresh every time, so replies kick off faster, and a message you send mid-run slips straight into the work Claude is already doing.",
+      "Plans tick themselves off reliably again. Every finished step lands on the `progress` bar as Claude goes, so a plan never sits at `0/8` while the work is actually getting done.",
+      "I retired `GG World` to keep GG Coder lean and focused on your work. Fewer moving parts, a lighter app, more speed where it counts.",
+    ],
+  },
+  {
+    version: "0.106.2",
+    date: "2026-11-08",
+    items: [
+      "Messages you send while Claude is mid-task now show up right where they belong. On a `Claude` subscription, the `Queued` label clears the moment Claude picks your message up, and a message you fire off just as a run wraps is kept safe for the next one.",
+    ],
+  },
+  {
+    version: "0.106.1",
+    date: "2026-11-08",
+    items: [
+      "Claude on your subscription now grabs the right tool on the very first try. When it reaches for `web search`, `web fetch` or a `screenshot`, it just works instead of stumbling once and retrying, so your runs go smoother and waste less of your plan.",
+    ],
+  },
+  {
+    version: "0.106.0",
+    date: "2026-11-07",
+    items: [
+      "Connecting your AI accounts got a clean upgrade. `Continue with ChatGPT` now uses OpenAI's official sign-in, and you can add an OpenAI `API key` too, which steps in automatically if your plan's usage runs out. Kimi, xAI and Gemini now connect with an `API key`, and if you used an older sign-in, the app asks you once to reconnect. That's it.",
+      "The model picker now tells you upfront what you can run. Any model your plan or keys don't cover is greyed out with a short note saying exactly what it needs.",
+      "Plan review now feels like part of the chat. `Accept plan` and `Reject` sit right beside send, so you can give feedback or decide in one spot.",
+      "Image generation now runs on OpenAI's Image API with `GPT Image 2.6`. Add an OpenAI API key and you're set.",
+    ],
+  },
+  {
+    version: "0.105.0",
+    date: "2026-11-07",
+    items: [
+      "I refreshed how your `Claude` account connects so your Claude models keep running smoothly. One quick thing: if you use Claude, open `AI Providers` and sign in to Anthropic once more. You can now connect with an Anthropic `API key` too.",
+      "`GPT-6.1 Terra` just landed, with a Fast mode that runs `1.5x` quicker. It is light, cheap and climbs all the way up to `Ultra` when you want it to really think.",
+    ],
+  },
+  {
+    version: "0.104.1",
+    date: "2026-11-06",
+    items: [
+      "A quick follow-up so your `Mac` gets this update too. The smarter `Plan Mode`, the one red Stop button and Ken's fresh look now land on Mac, Windows and Linux together.",
+    ],
+  },
+  {
+    version: "0.104.0",
+    date: "2026-11-06",
+    items: [
+      "`Plan Mode` got a full glow-up. It now kicks in on its own for the big, careful jobs and stays out of your way on quick fixes. It researches the real code first, asks you when something is unclear, and can send read-only helpers like `researcher` to dig in parallel. Plans land under a gold pixel title with crisp pixel ticks as each step is done.",
+      "Stopping is now one big red button. The send key turns red and pulses while GG, `Autopilot` or Ken is working, and one click stops whichever of them is busy. No more hunting for a tiny Stop link.",
+      "Ken has a fresh look. Your `@Ken` messages are solid teal bubbles, and his replies come with his little pixel face and name on top, so you always know who is talking.",
+    ],
+  },
+  {
+    version: "0.103.1",
+    date: "2026-11-05",
+    items: [
+      "A quick follow-up so every platform gets the new `GIF` maker, playing GIF previews and image `download` button at the same time. I also hardened the release pipeline so updates land on Mac, Windows and Linux together.",
+    ],
+  },
+  {
+    version: "0.103.0",
+    date: "2026-11-05",
+    items: [
+      "Your agent can now make real animated `GIFs`. Just ask for a frog walking or a rocket blasting off and it draws every frame and stitches them into a looping GIF that plays right in your chat, even after you reopen it. It already knows it can make images and GIFs the moment your `OpenAI` account is connected, so no more hand-coded animations.",
+      "Waiting on an image is actually fun now. A glowing dot board fills in as your picture develops, with a live progress pill, and you can click it to play `Snake` while you wait.",
+      "Every image in your chat now has a little `download` button in its corner. Click it, pick any folder, and the full-size original is yours.",
+    ],
+  },
+  {
+    version: "0.102.3",
+    date: "2026-11-05",
+    items: [
+      "The `AI Providers` page is now a living brain. Every provider sits in its own bank grouped by country, and the moment you connect one a glowing nerve shoots out of its card and plugs straight into a `3D` brain that lights up as you wire in more. It looks great in a tiny window or full screen, and connecting your models has never felt this good.",
+    ],
+  },
+  {
+    version: "0.102.2",
+    date: "2026-11-05",
+    items: [
+      "Drop in a `PDF` or `EPUB` and GG Coder actually reads it now. I taught the agent to open books, papers and docs as plain text, raised the limit to `100 MB` per message, and if a file is ever too big you get a clear heads-up with your draft still waiting, instead of a message that silently goes nowhere.",
+      "Your attachments finally show up where you sent them. Every file and video now sits right inside your message with its name, stays there when you reopen the chat, and the paperclip button happily picks any file type, not just pictures and videos.",
+    ],
+  },
+  {
+    version: "0.102.1",
+    date: "2026-11-04",
+    items: [
+      "OpenRouter just got way more flexible. Point your key at any compatible gateway with an optional base URL, then hit `Sync models` to swap in exactly what that endpoint serves, complete with real context sizes, image support and effort levels. Pick `max` and you now get `max`, no sneaky downgrades.",
+      "Local models now run at their true size. Pin a `context length` on any custom endpoint in Local models, and llama.cpp servers tell GG Coder their real window by themselves, so long chats stop getting cut short.",
+      "Radio finally knows when to stop. If the app crashes or gets force-quit, the next launch silences the leftover player, and on Windows hitting stop now really stops the music.",
+      "The `Update` key looks sharp again. I lined its version number up perfectly with the label, so it sits neat and tidy right where it belongs.",
+    ],
+  },
+  {
+    version: "0.102.0",
+    date: "2026-11-04",
+    items: [
+      "MiniMax just got a serious upgrade. `MiniMax M3.1 Flash` is now the default, it works on MiniMax plan keys, and you pick how hard it thinks, from quick to `max`. Your key now finds its own region by itself, whether it came from the global or the China site, and plan problems finally say MiniMax instead of pretending to be Anthropic.",
+      "Xiaomi `Token Plan` keys from Europe and China now just work. I made GG Coder find the cluster that issued your key instead of rejecting it as invalid and throwing it away.",
+      "`GG Goals` now starts when you tell it to, even on small local models. Type `start the goal now` and it goes, a new window opens straight on your saved local model, and one bad setting can no longer wipe the rest of your preferences.",
+    ],
+  },
+  {
+    version: "0.101.0",
+    date: "2026-11-04",
+    items: [
+      "Local models just grew up. The tile is now `Local models`, and LM Studio, llama.cpp, vLLM or any OpenAI-compatible gateway is one `Add endpoint` away, with or without a key. I made GG Coder learn the real context size each model runs with, bring your saved local model back after a restart, group the picker by server, and open your workspace even if local models are all you use.",
+      "Long sessions got leaner and cheaper. On Claude, web search now runs off to the side so whole result pages stop piling into your chat, web pages are read in tidy chunks that can jump straight to a `#section`, and giant command output gets trimmed at `30 KB`. I also stopped busy tool loops from rebuilding the cache, so you wait less and spend less.",
+    ],
+  },
+  {
     version: "0.100.1",
     date: "2026-11-03",
     items: [

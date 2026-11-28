@@ -181,6 +181,8 @@ export interface AgentState {
   cwd: string;
   mode: WorkspaceMode;
   chatAgent?: ChatAgentId;
+  /** The session's first user prompt; a chat window's title. Absent until there is one. */
+  sessionTitle?: string;
   running: boolean;
   runState?: "idle" | "running" | "cancelling";
   /** Current reasoning level, or null when thinking is off. May be absent on
@@ -194,6 +196,8 @@ export interface AgentState {
   contextWindow?: number;
   /** Current git branch of the project cwd, or null when not a repo. */
   gitBranch?: string | null;
+  /** The repository's main folder when this window works in one of its worktrees. */
+  worktreeOf?: string | null;
   /** True when the project cwd is inside a git work tree. */
   isGitRepo?: boolean;
   /** Tracked, staged, and untracked files not yet committed. */
@@ -232,28 +236,6 @@ export interface AgentState {
   openAskPrompts?: unknown;
   /** The user's `!` commands whose output hasn't reached the agent yet. */
   pendingShellRuns?: string[];
-  /** Cold-prompt-cache status (sidecar /state + `cache_expiry` event). Null when
-   *  the route has no known cache TTL or the chat is empty; absent on older sidecars. */
-  cacheExpiry?: CacheExpiryStatus | null;
-}
-
-/** Mirrors ggcoder `core/cache-expiry.ts` CacheExpiryStatus. */
-export interface CacheExpiryStatus {
-  sessionId?: string;
-  provider: string;
-  ttlMs: number;
-  confidence: "expired" | "may_be_cold";
-  ttlSource: string;
-  lastRequestAt: number | null;
-  expiresAt: number | null;
-  expired: boolean;
-  reason: "idle" | "age_unknown" | "identity_changed" | null;
-  /** Tokens the next request re-reads at full price. */
-  prefixTokens: number;
-  minTokens: number;
-  /** expired AND prefixTokens >= minTokens. */
-  notable: boolean;
-  estimatedExtraCostUsd: number | null;
 }
 
 /** A project task from the ~/.gg-tasks store (the agent's `tasks` tool). */
@@ -464,6 +446,11 @@ export interface ModelOption {
    * `standardModel` is what replaces it wherever it isn't carried over.
    */
   billing?: { label: string; detail: string; paid: boolean; standardModel?: string };
+  /**
+   * Why this model can't run on what is connected, e.g. "Not in your ChatGPT
+   * plan" or "Needs a Kimi Code plan key". The picker shows it, disabled.
+   */
+  unavailable?: string;
 }
 
 export interface SlashCommand {
@@ -600,59 +587,35 @@ export async function getTrophies(): Promise<TrophySnapshot> {
   return invoke<TrophySnapshot>("agent_trophies");
 }
 
-/**
- * A GG World online-save reply, as the World server sent it: `status` is its
- * HTTP status (409 stale ver, 400 with `body.error`), or 0 when it couldn't be
- * reached or online save isn't available. Never throws.
- */
-export interface WorldSaveResult {
+// ── Weekly poll (Home) ───────────────────────────────────────────────────
+
+export interface Poll {
+  id: string;
+  question: string;
+  options: string[];
+  closesAt: number;
+}
+
+/** The open poll as the sidecar sees it. `status` is the poll server's HTTP status (0 = unreachable);
+ *  `poll` is null when none is open; `myChoice` is this install's pick. */
+export interface PollState {
   status: number;
-  body: unknown;
+  poll: Poll | null;
+  counts: number[];
+  total: number;
+  myChoice: number | null;
+  error?: string;
 }
 
-function worldSaveResult(r: unknown): WorldSaveResult {
-  const o = typeof r === "object" && r !== null ? (r as Record<string, unknown>) : {};
-  return { status: typeof o.status === "number" ? o.status : 0, body: o.body ?? null };
+export async function getPoll(): Promise<PollState> {
+  await waitForReady();
+  return invoke<PollState>("agent_poll_get");
 }
 
-async function worldSaveCall(
-  command: string,
-  args?: Record<string, unknown>,
-): Promise<WorldSaveResult> {
-  try {
-    await waitForReady();
-    return worldSaveResult(await invoke<unknown>(command, args));
-  } catch {
-    return { status: 0, body: null };
-  }
-}
-
-/** Read the GG World online save (links this device on first use). */
-export function worldSaveGet(): Promise<WorldSaveResult> {
-  return worldSaveCall("agent_world_get");
-}
-
-/** Write the GG World online save: `patch` on top of server version `ver`. */
-export function worldSavePut(
-  ver: number,
-  patch: Record<string, unknown>,
-): Promise<WorldSaveResult> {
-  return worldSaveCall("agent_world_put", { ver, patch });
-}
-
-/** A one-time GG World live ticket: body `{ world, ticket, url }` on 200 (403 = consent off / banned). */
-export function worldLive(): Promise<WorldSaveResult> {
-  return worldSaveCall("agent_world_live");
-}
-
-/** Delete the whole GG World account; the sidecar forgets this device's link on success. */
-export function worldAccountDelete(): Promise<WorldSaveResult> {
-  return worldSaveCall("agent_world_account_delete");
-}
-
-/** Delete the GG World online save. */
-export function worldSaveDelete(): Promise<WorldSaveResult> {
-  return worldSaveCall("agent_world_delete");
+/** Vote, or move this install's vote, in the open poll. */
+export async function votePoll(pollId: string, choice: number): Promise<PollState> {
+  await waitForReady();
+  return invoke<PollState>("agent_poll_vote", { pollId, choice });
 }
 
 /** Non-2xx sidecar errors throw from the proxy; also reject a malformed body. */
@@ -673,7 +636,8 @@ export async function setKeepAwake(enabled: boolean): Promise<boolean> {
   return keepAwakeEnabled(await invoke<{ enabled?: unknown }>("agent_keep_awake_set", { enabled }));
 }
 
-export type SubscriptionUsageProvider = "anthropic" | "openai" | "moonshot";
+// ChatGPT has no meter: plan usage is managed at chatgpt.com/settings/usage.
+export type SubscriptionUsageProvider = "anthropic" | "moonshot";
 
 export interface SubscriptionUsageWindow {
   kind: "current" | "weekly";
@@ -717,6 +681,21 @@ export interface EnhanceResult {
   enhanced: string;
   /** The same prompt split into prose + corrected-term segments for the UI. */
   segments: PromptSegment[];
+}
+
+/**
+ * Transcribe a push-to-dictate recording (base64, no data: prefix). The
+ * sidecar holds the Groq key; failures throw with its user-facing message.
+ */
+export async function transcribeDictation(audio: string, mimeType: string): Promise<string> {
+  await waitForReady();
+  const result = await invoke<unknown>("agent_dictation_transcribe", { audio, mimeType });
+  if (!result || typeof result !== "object" || !("text" in result)) {
+    throw new Error("Transcription came back unreadable. Try again.");
+  }
+  if (typeof result.text !== "string")
+    throw new Error("Transcription came back unreadable. Try again.");
+  return result.text;
 }
 
 /**
@@ -814,6 +793,25 @@ export async function runShellCommand(
     if (error !== "confirmation_required") await logError(`agent_shell_run failed: ${error}`);
     return { ok: false, error };
   }
+}
+
+/**
+ * Add another folder GG can work in ("Add folder" in the More panel). Throws
+ * with a user-facing message when the folder can't be added.
+ */
+export async function addWorkspaceFolder(
+  path: string,
+): Promise<{ root: string; additionalRoots: string[] }> {
+  await waitForReady();
+  return invoke<{ root: string; additionalRoots: string[] }>("agent_add_dir", { path });
+}
+
+/** Drop a folder added with "Add folder". Throws with a user-facing message. */
+export async function removeWorkspaceFolder(
+  path: string,
+): Promise<{ root: string; additionalRoots: string[] }> {
+  await waitForReady();
+  return invoke<{ root: string; additionalRoots: string[] }>("agent_remove_dir", { path });
 }
 
 /** Stop a running `!cmd` and everything it started. */
@@ -917,6 +915,42 @@ export async function openImageDataUrl(src: string): Promise<void> {
   }
 }
 
+/**
+ * Save a chat image where the user picks (native save dialog, opened by Rust).
+ * Pass the image's file when it has one, so the full-size original is saved
+ * rather than the smaller preview. Resolves to the saved path, or null when
+ * the dialog was cancelled; throws with a user-facing message on failure.
+ */
+export async function saveChatImage({
+  path,
+  src,
+  directory,
+}: {
+  path?: string;
+  src?: string;
+  directory?: string | null;
+}): Promise<string | null> {
+  if (path) {
+    // Only a `file://` URL is percent-encoded; a plain path may hold a real `%`.
+    let resolved = path;
+    if (path.startsWith("file://")) {
+      try {
+        resolved = decodeURIComponent(path);
+      } catch {
+        // Keep the original string if the model emitted a malformed `%` escape.
+      }
+    }
+    return invoke<string | null>("save_chat_image", { path: resolved, directory });
+  }
+  const match = src ? /^data:([^;,]+);base64,(.+)$/s.exec(src) : null;
+  if (!match) throw new Error("this image has no file or data to save");
+  return invoke<string | null>("save_chat_image", {
+    mediaType: match[1],
+    data: match[2],
+    directory,
+  });
+}
+
 export interface DroppedPathInfo {
   path: string;
   isDir: boolean;
@@ -930,6 +964,12 @@ export async function getDroppedPathInfo(paths: string[]): Promise<DroppedPathIn
     await logError(`dropped_path_info failed: ${String(e)}`);
     return paths.map((path) => ({ path, isDir: false }));
   }
+}
+
+/** A sent non-image attachment, shown by name in the user bubble. */
+export interface AttachmentChip {
+  kind: "file" | "video";
+  name: string;
 }
 
 /** A chat-input attachment (image / video / other file) sent with a prompt. */
@@ -978,6 +1018,11 @@ export interface PromptMeta {
   /** Set by sendPrompt. The sidecar echoes it in `prompt_accepted`, so this
    *  window skips the prompts it already shows. */
   promptId?: string;
+  /** Sent from the live preview chat: the page and the element picked on it. */
+  livePreview?: {
+    url: string;
+    element: { selector: string; html: string; tag: string; text: string } | null;
+  };
 }
 
 export async function sendPrompt(
@@ -1208,6 +1253,8 @@ export interface HistoryEntry {
   text: string;
   /** Attached image data URLs, reconstructed so they re-render on resume. */
   images?: string[];
+  /** Attached files and videos, by name. */
+  attachments?: AttachmentChip[];
   hook?: "ideal" | "loop_break" | "regrounding" | null;
   /** True when `text` is a recovered `/name [args]` command invocation, so the
    *  webview renders the short command chip instead of the expanded body. */
@@ -1270,6 +1317,8 @@ export interface HistoryEntry {
     truncated: boolean;
     error?: string;
   };
+  /** Where the conversation reopened for its branch. */
+  checkoutNotice?: string;
   /** Tool-produced images rendered inline (same as live `images` items),
    *  reconstructed from ImageContent blocks in persisted tool results. */
   toolImages?: Array<{ src: string; path?: string }>;
@@ -1327,13 +1376,17 @@ export interface ApiKeyVariant {
   key: string;
   /** Display label, e.g. "Token Plan" or "API Credits". */
   label: string;
+  /** "plan" bills the user's subscription; "payg" bills per token. */
+  kind?: "plan" | "payg";
+  /** What the user spends with this key. */
+  billing?: string;
   baseUrl?: string;
 }
 
 /** What one auth method bills against and when to pick it. */
 export interface AuthMethodGuidance {
   method: AuthMethod;
-  /** Button/row label, e.g. "Sign in with Grok". */
+  /** Button/row label, e.g. "Continue with ChatGPT". */
   label: string;
   /** What the user spends on this method. */
   billing: string;
@@ -1350,6 +1403,12 @@ export interface AuthProvider {
   methods: AuthMethod[];
   apiKeyLabel?: string;
   apiKeyBaseUrl?: string;
+  /** The key may point at a compatible gateway instead of the vendor endpoint. */
+  allowCustomBaseUrl?: boolean;
+  /** Endpoint used when no custom base URL is stored. */
+  defaultBaseUrl?: string;
+  /** Custom base URL stored with the connected key, if any. */
+  currentBaseUrl?: string;
   /** When set, the API-key flow must ask which variant before submitting. */
   apiKeyVariants?: ApiKeyVariant[];
   /** Live connection status from ~/.gg/auth.json. */
@@ -1371,6 +1430,10 @@ export interface AuthProvider {
   priorityNote?: string;
   /** Per-method guidance — only set when a provider offers a real choice. */
   methodGuidance?: AuthMethodGuidance[];
+  /** An old sign-in that no longer works is still saved; ask the user to reconnect. */
+  reauthRequired?: boolean;
+  /** What to tell the user about that retired sign-in. */
+  reauthMessage?: string;
 }
 
 /**
@@ -1381,14 +1444,28 @@ export interface AuthProvider {
  * to show a blank list, the same failure mode as the project-folder bug. The
  * login ACTIONS (OAuth, key save, logout) still go through the sidecar.
  */
-export async function authStatus(): Promise<AuthProvider[]> {
+async function readAuthStatus(): Promise<{
+  providers?: AuthProvider[];
+  localConnected?: boolean;
+}> {
   try {
-    const res = await invoke<{ providers: AuthProvider[] }>("app_auth_status");
-    return res.providers ?? [];
+    return await invoke<{ providers?: AuthProvider[]; localConnected?: boolean }>(
+      "app_auth_status",
+    );
   } catch (e) {
     await logError(`app_auth_status failed: ${String(e)}`);
-    return [];
+    return {};
   }
+}
+
+export async function authStatus(): Promise<AuthProvider[]> {
+  return (await readAuthStatus()).providers ?? [];
+}
+
+/** True when the agent has something to run on: a connected provider or a local endpoint. */
+export async function hasModelSource(): Promise<boolean> {
+  const status = await readAuthStatus();
+  return status.localConnected === true || (status.providers ?? []).some((p) => p.connected);
 }
 
 /**
@@ -1397,8 +1474,38 @@ export async function authStatus(): Promise<AuthProvider[]> {
  * user's sidecar may not have booted yet, and a sidecar round-trip would hang.
  * Throws with a user-facing message on error.
  */
-export async function authApiKey(provider: string, key: string, variant?: string): Promise<void> {
-  await invoke("app_auth_apikey", { provider, key, variant });
+export async function authApiKey(
+  provider: string,
+  key: string,
+  variant?: string,
+  baseUrl?: string,
+): Promise<void> {
+  await invoke("app_auth_apikey", { provider, key, variant, baseUrl: baseUrl || undefined });
+}
+
+/** Change a connected key's base URL (empty = provider default). Throws the validation message. */
+export async function authSetBaseUrl(provider: string, baseUrl: string): Promise<void> {
+  await invoke("app_auth_baseurl", { provider, baseUrl: baseUrl.trim() || undefined });
+}
+
+export interface OpenRouterCatalogStatus {
+  synced: boolean;
+  count: number;
+  syncedAt?: number;
+  baseUrl: string;
+  /** Sync only: rows dropped because they can't call tools. */
+  skipped?: number;
+}
+
+/**
+ * The OpenRouter model list: "status", "sync" (re-read the key's endpoint
+ * `/models`; replaces the built-in list) or "reset" (back to the built-in list).
+ */
+export async function openRouterCatalog(
+  action: "status" | "sync" | "reset",
+): Promise<OpenRouterCatalogStatus> {
+  await waitForReady();
+  return await invoke<OpenRouterCatalogStatus>("agent_openrouter_catalog", { action });
 }
 
 /**
@@ -1408,9 +1515,15 @@ export async function authApiKey(provider: string, key: string, variant?: string
  * login hub the sidecar may still be booting, and invoking early throws the
  * "sidecar not ready" error users hit when clicking Continue.
  */
-export async function authOAuthStart(provider: string): Promise<void> {
+export async function authOAuthStart(
+  provider: string,
+  options: { account?: "new" } = {},
+): Promise<void> {
   await waitForReady();
-  await invoke("agent_auth_oauth_start", { provider });
+  await invoke("agent_auth_oauth_start", {
+    provider,
+    ...(options.account ? { account: options.account } : {}),
+  });
 }
 
 /** Submit a pasted OAuth code to an in-flight login. Sidecar-proxied like start. */
@@ -1468,7 +1581,8 @@ export async function answerAskUser(
  * drop a spent xAI API key without signing out of the Grok subscription. Omit it
  * to disconnect the provider entirely.
  */
-export async function authLogout(provider: string, method?: AuthMethod): Promise<void> {
+/** `legacy` dismisses a retired sign-in and removes nothing else. */
+export async function authLogout(provider: string, method?: AuthMethod | "legacy"): Promise<void> {
   await invoke("app_auth_logout", { provider, method });
 }
 
@@ -1533,6 +1647,8 @@ export async function setRadioVolume(volume: number): Promise<number> {
 export interface QueuedMessage {
   id: string;
   text: string;
+  /** Already handed to the agent, which reads it at its next turn: no longer cancellable. */
+  delivering?: boolean;
 }
 
 /**
@@ -1611,16 +1727,6 @@ export async function prewarmCache(): Promise<void> {
   }
 }
 
-/** Cycle the reasoning/thinking level to the next supported value (or off). */
-export async function cycleThinking(): Promise<ThinkingState | null> {
-  try {
-    return await invoke<ThinkingState>("agent_cycle_thinking");
-  } catch (e) {
-    await logError(`agent_cycle_thinking failed: ${String(e)}`);
-    return null;
-  }
-}
-
 /**
  * Set the reasoning level directly (null turns thinking off). Throws with the
  * sidecar's message when the run is busy or the model doesn't support it.
@@ -1654,6 +1760,90 @@ export interface GitOverview {
 export async function getGitOverview(): Promise<GitOverview> {
   await waitForReady();
   return invoke<GitOverview>("agent_git_overview");
+}
+
+export interface GitBranchRow {
+  name: string;
+  current: boolean;
+  /** Another worktree that has this branch checked out, or null. */
+  worktree: string | null;
+  /** Last commit time, Unix seconds. */
+  updatedAt: number;
+}
+
+export interface GitBranches {
+  current: string | null;
+  branches: GitBranchRow[];
+  /** Other windows on this checkout ("2 other open GG Coder windows"), or null. */
+  sharedWith: string | null;
+  /** Why switching is unavailable right now, or null. */
+  locked: string | null;
+  /** The command a new worktree runs first (an install), or null. */
+  setup: string | null;
+}
+
+/** Where a picked branch opens when other windows share this folder. */
+export type BranchPlacement = "worktree" | "here";
+
+/** Local branches for the Git panel's branch picker. */
+export async function getGitBranches(): Promise<GitBranches> {
+  await waitForReady();
+  return invoke<GitBranches>("agent_git_branches");
+}
+
+export type GitBranchSwitch =
+  | { kind: "switched" | "unchanged"; branch: string }
+  /** This window should re-open in `path` (its own worktree) and resume `sessionPath`. */
+  | { kind: "moved"; branch: string; path: string; sessionPath: string | null };
+
+/**
+ * Put this window on `branch` (creating it from the current commit when
+ * `create`). Rejects with git's reason when the switch can't happen.
+ */
+export async function switchGitBranch(
+  branch: string,
+  create: boolean,
+  placement: BranchPlacement = "worktree",
+): Promise<GitBranchSwitch> {
+  await waitForReady();
+  return invoke<GitBranchSwitch>("agent_git_switch_branch", { branch, create, placement });
+}
+
+export interface GitWorktree {
+  path: string;
+  /** Checked-out branch, or null when detached. */
+  branch: string | null;
+  /** Made by GG Coder: removable from Home. */
+  managed: boolean;
+  /** The folder was deleted outside git. */
+  missing: boolean;
+  /** Uncommitted changes. */
+  dirty: number;
+  /** Commits the main folder's branch doesn't have. */
+  ahead: number;
+  /** On a detached HEAD: commits no branch has, lost if it is removed. 0 on a branch. */
+  unreferenced: number;
+}
+
+export interface GitWorktrees {
+  mainPath: string | null;
+  mainBranch: string | null;
+  worktrees: GitWorktree[];
+}
+
+/** A project's git worktrees with their status, for Home. */
+export async function listGitWorktrees(cwd: string): Promise<GitWorktrees> {
+  await waitForReady();
+  return invoke<GitWorktrees>("agent_git_worktrees", { cwd });
+}
+
+/**
+ * Remove a GG-made worktree's folder; its branch stays. Rejects with the reason
+ * (uncommitted changes without `force`, a window open in it).
+ */
+export async function removeGitWorktree(cwd: string, path: string, force: boolean): Promise<void> {
+  await waitForReady();
+  await invoke("agent_git_remove_worktree", { cwd, path, force });
 }
 
 /** List workflow (prompt-template) slash commands the agent can run. */
@@ -1768,37 +1958,6 @@ export async function getSettings(): Promise<AppSettings | null> {
  */
 export async function saveSettings(projectsRoot: string): Promise<void> {
   await invoke("app_settings_save", { projectsRoot });
-}
-
-export interface InstalledPlugin {
-  schemaVersion: 1;
-  id: string;
-  name: string;
-  version: string;
-  entry: string;
-  description?: string;
-  commands?: string[];
-  installPath: string;
-}
-
-export async function listPlugins(): Promise<InstalledPlugin[]> {
-  await waitForReady();
-  const result = await invoke<{ plugins: InstalledPlugin[] }>("agent_plugins");
-  return result.plugins;
-}
-
-export async function installPluginBundle(
-  bundlePath: string,
-): Promise<{ plugin: InstalledPlugin; restartRequired: boolean }> {
-  await waitForReady();
-  return invoke("agent_install_plugin", { bundlePath });
-}
-
-export async function removePluginBundle(
-  pluginId: string,
-): Promise<{ removed: string; restartRequired: boolean }> {
-  await waitForReady();
-  return invoke("agent_remove_plugin", { pluginId });
 }
 
 export interface PermissionsStatus {
@@ -2241,6 +2400,8 @@ export interface LocalEndpointRow {
   kind: "ollama" | "lmstudio" | "llamacpp" | "vllm" | "custom";
   /** User-added endpoints can be removed; built-in ones can't. */
   custom: boolean;
+  /** Context window the user pinned for this endpoint, when set. */
+  contextLength?: number;
   reachable: boolean;
   /** Why it's unreachable, e.g. "Not running at http://127.0.0.1:11434/v1". */
   reason?: string;
@@ -2285,12 +2446,14 @@ export async function addLocalEndpoint(
   baseUrl: string,
   label?: string,
   apiKey?: string,
+  contextLength?: number,
 ): Promise<LocalModelsState> {
   await waitForReady();
   const res = await invoke<LocalModelsState>("agent_local_endpoint_add", {
     baseUrl,
     label: label ?? null,
     apiKey: apiKey ?? null,
+    contextLength: contextLength ?? null,
   });
   return unwrapLocalState(res);
 }
@@ -2431,6 +2594,35 @@ export async function startServe(): Promise<void> {
 export async function stopServe(): Promise<void> {
   await waitForReady();
   await invoke("agent_serve_stop");
+}
+
+/** This window's live preview: the running web app in the browser, with the chat on it. */
+export interface LivePreviewStatus {
+  running: boolean;
+  /** The link to open in the browser. */
+  url: string | null;
+  /** The dev server it shows. */
+  target: string | null;
+  /** No dev server was found: ask the user for its address. */
+  needsUrl?: boolean;
+  error?: string;
+}
+
+/** Start (or reuse) the live preview. `url` is a dev server address the user typed. */
+export async function startLivePreview(url?: string): Promise<LivePreviewStatus> {
+  await waitForReady();
+  return invoke<LivePreviewStatus>("live_preview_start", { url: url ?? null });
+}
+
+/** Stop the live preview and close its session. */
+export async function stopLivePreview(): Promise<LivePreviewStatus> {
+  await waitForReady();
+  return invoke<LivePreviewStatus>("live_preview_stop");
+}
+
+export async function getLivePreviewStatus(): Promise<LivePreviewStatus> {
+  await waitForReady();
+  return invoke<LivePreviewStatus>("live_preview_status");
 }
 
 // ── Agent Steroids (local code corpus) ────────────────────────

@@ -2,7 +2,7 @@ import type { JiwaStore } from "../chat-agents/jiwa.js";
 import type { AutopilotRuleSuggestions, HumanStop } from "../core/autopilot-rule-suggestions.js";
 import type { MemoryStore } from "../chat-agents/memory.js";
 import type { MentorOrders } from "../core/mentor-order.js";
-import type { AgentSession } from "../core/agent-session.js";
+import type { AgentSession, McpServerChange } from "../core/agent-session.js";
 import type { AskUserBridge } from "../core/ask-user.js";
 import type { AuthMethod, AuthMethodMeta, AuthProviderMeta } from "../core/auth-providers.js";
 import type { WorkflowCommandSpec } from "../core/autopilot-gate.js";
@@ -52,6 +52,7 @@ export interface SessionRouteContext {
     projectHealth: ProjectHealth | null;
     tasks: BackgroundProcess[];
     additionalRoots: string[];
+    worktreeOf: string | null;
   };
   readonly progress: ProgressManager;
   /** Commands the user runs themselves (`!cmd`). */
@@ -74,6 +75,8 @@ export interface SessionRouteContext {
   readonly sessionId: string;
   /** Ids of every live window session whose cwd is `cwd`, this one included. */
   readonly sessionIdsAt: (cwd: string) => string[];
+  /** Apply a saved MCP server change to every open window; result per session id. */
+  readonly syncMcpServer: (name: string) => Promise<Map<string, McpServerChange | null>>;
   /** Whether any live window session in `cwd` is working right now (see goal list status). */
   readonly busyAt: (cwd: string) => boolean;
   /** Set when this session's cwd is a Goal folder; null for every other session. */
@@ -118,6 +121,9 @@ export interface SessionRouteContext {
   readonly auth: AuthStorage;
   localProbes: LocalEndpointProbe[];
   readonly localModelBlocker: (modelId: string) => Promise<string | undefined>;
+  readonly learnServedContext: (modelId: string, load: boolean) => Promise<void>;
+  /** Starts a goal in its briefing when the user's message says to. */
+  readonly startGoalFromMessage: (text: string) => Promise<void>;
   kenModelOverride: KenModelPref | null;
   readonly syncKenAutoModel: (provider: Provider, model: string) => Promise<void>;
   autopilotReviewing: boolean;
@@ -130,20 +136,25 @@ export interface SessionRouteContext {
   readonly activateApprovedPlan: (planPath: string | undefined) => Promise<number>;
   readonly planProgressPayload: () => { total: number; completed: number[] };
   readonly authStatusPayload: () => Promise<{
-    providers: (AuthProviderMeta & {
+    providers: (Omit<AuthProviderMeta, "methodDetails"> & {
       connected: boolean;
       connectedMethods: AuthMethod[];
       activeMethod?: AuthMethod | undefined;
       oauthExhaustedUntil?: number | undefined;
       priorityNote?: string | undefined;
       methodGuidance: AuthMethodMeta[];
+      claudeCodeInstalled?: boolean | undefined;
+      reauthMessage?: string | undefined;
     })[];
+    localConnected: boolean;
   }>;
   readonly broadcastAll: (type: string, data: unknown) => void;
   oauthInFlight: boolean;
   readonly oauthInFlightProviders: Set<string>;
   readonly authCallbacks: () => OAuthLoginCallbacks;
   pendingCode: ((code: string) => void) | null;
+  /** This window's sign-in in progress: aborting it ends the wait for the browser. */
+  oauthAttempt: { readonly abort: AbortController; readonly done: Promise<void> } | null;
   readonly elicitations: ElicitationBridge;
   readonly localStatePayload: () => {
     endpoints: {

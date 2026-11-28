@@ -253,7 +253,7 @@ pub(crate) async fn agent_prompt(
 ) -> Result<(), String> {
     let port = port_for(&webview).ok_or("daemon not ready")?;
     let gg_sid = session_for(&webview).ok_or("session not ready")?;
-    client
+    let res = client
         .post(format!("{}/prompt", sidecar_base(port)))
         .header("x-gg-session", &gg_sid)
         .json(&serde_json::json!({
@@ -264,7 +264,26 @@ pub(crate) async fn agent_prompt(
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(())
+    let status = res.status();
+    let body = if status.is_success() {
+        None
+    } else {
+        res.json::<serde_json::Value>().await.ok()
+    };
+    prompt_result(status, body.as_ref())
+}
+
+/// A refused prompt (too large, empty, run still stopping) must reach the
+/// webview as an error so it restores the draft instead of looking sent.
+pub(crate) fn prompt_result(
+    status: reqwest::StatusCode,
+    body: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(sidecar_error_message(status, body))
+    }
 }
 
 pub(crate) async fn sidecar_get_json(
@@ -277,8 +296,8 @@ pub(crate) async fn sidecar_get_json(
     let res = client
         .get(format!("{}{}", sidecar_base(port), path))
         .header("x-gg-session", &gg_sid)
-        // Local reads (history, export): bounded so a wedged daemon surfaces
-        // an error instead of an endless spinner.
+        // Local reads (history, export) can only be slow on this machine, so
+        // they are bounded far tighter than the client's default backstop.
         .timeout(std::time::Duration::from_secs(60))
         .send()
         .await
@@ -380,18 +399,24 @@ pub(crate) async fn agent_new_session(
 
 /// Proxy: begin an OAuth login. Progress streams back via `agent-event`
 /// (`auth_url`, `auth_status`, `auth_need_code`, `auth_done`, `auth_error`).
+/// `account: "new"` registers another ChatGPT account or workspace.
 #[tauri::command]
 pub(crate) async fn agent_auth_oauth_start(
     webview: WebviewWindow,
     client: State<'_, reqwest::Client>,
     provider: String,
+    account: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let port = port_for(&webview).ok_or("daemon not ready")?;
     let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let mut body = serde_json::json!({ "provider": provider });
+    if let Some(account) = account {
+        body["account"] = serde_json::Value::String(account);
+    }
     let res = client
         .post(format!("{}/auth/oauth/start", sidecar_base(port)))
         .header("x-gg-session", &gg_sid)
-        .json(&serde_json::json!({ "provider": provider }))
+        .json(&body)
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -643,6 +668,47 @@ pub(crate) async fn agent_git_overview(
     let res = client
         .get(format!("{}/git/overview", sidecar_base(port)))
         .header("x-gg-session", &gg_sid)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
+/// Proxy: the Git panel's branch picker list (local branches, the current one,
+/// and whether other windows share this checkout).
+#[tauri::command]
+pub(crate) async fn agent_git_branches(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .get(format!("{}/git/branches", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
+/// Proxy: put this window on a branch. Switches in place, or (when other
+/// windows share the checkout) answers with the worktree this window should
+/// re-open in; the webview then re-points itself there.
+#[tauri::command]
+pub(crate) async fn agent_git_switch_branch(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    branch: String,
+    create: bool,
+    placement: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/git/branch", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "branch": branch, "create": create, "placement": placement }))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -943,6 +1009,45 @@ pub(crate) async fn agent_shell_run(
     sidecar_json(res).await
 }
 
+/// Proxy: "Add folder" from the More panel. Returns `{ root, additionalRoots }`;
+/// a folder that can't be added comes back as the sidecar's error message.
+#[tauri::command]
+pub(crate) async fn agent_add_dir(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/workspace/add-dir", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "path": path }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
+/// Proxy: "Remove folder" from the More panel. Returns `{ root, additionalRoots }`.
+#[tauri::command]
+pub(crate) async fn agent_remove_dir(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/workspace/remove-dir", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "path": path }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
 /// Proxy: stop a running `!cmd` and everything it started.
 #[tauri::command]
 pub(crate) async fn agent_shell_cancel(
@@ -1116,6 +1221,27 @@ pub(crate) async fn agent_enhance_prompt(
     Ok(body)
 }
 
+/// Proxy: transcribe a push-to-dictate recording (base64 audio). The sidecar
+/// holds the Groq key and formats its errors. Returns `{ text }`.
+#[tauri::command]
+pub(crate) async fn agent_dictation_transcribe(
+    webview: WebviewWindow,
+    client: State<'_, reqwest::Client>,
+    audio: String,
+    mime_type: String,
+) -> Result<serde_json::Value, String> {
+    let port = port_for(&webview).ok_or("daemon not ready")?;
+    let gg_sid = session_for(&webview).ok_or("session not ready")?;
+    let res = client
+        .post(format!("{}/dictation/transcribe", sidecar_base(port)))
+        .header("x-gg-session", &gg_sid)
+        .json(&serde_json::json!({ "audio": audio, "mimeType": mime_type }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    sidecar_json(res).await
+}
+
 /// Proxy: best-effort Anthropic prompt-cache prewarm (fire-and-forget; 202).
 #[tauri::command]
 pub(crate) async fn agent_prewarm(
@@ -1131,24 +1257,6 @@ pub(crate) async fn agent_prewarm(
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-/// Proxy: cycle the reasoning/thinking level to the next supported value.
-/// Returns the new `{ thinkingLevel, supportedThinkingLevels }`.
-#[tauri::command]
-pub(crate) async fn agent_cycle_thinking(
-    webview: WebviewWindow,
-    client: State<'_, reqwest::Client>,
-) -> Result<serde_json::Value, String> {
-    let port = port_for(&webview).ok_or("daemon not ready")?;
-    let gg_sid = session_for(&webview).ok_or("session not ready")?;
-    let res = client
-        .post(format!("{}/thinking", sidecar_base(port)))
-        .header("x-gg-session", &gg_sid)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    sidecar_json(res).await
 }
 
 /// Proxy: set the reasoning level directly. `level: None` turns thinking off.
@@ -1171,75 +1279,6 @@ pub(crate) async fn agent_set_thinking(
     sidecar_json(res).await
 }
 
-#[tauri::command]
-pub(crate) async fn agent_plugins(
-    webview: WebviewWindow,
-    client: State<'_, reqwest::Client>,
-) -> Result<serde_json::Value, String> {
-    let port = port_for(&webview).ok_or("daemon not ready")?;
-    let gg_sid = session_for(&webview).ok_or("session not ready")?;
-    let res = client
-        .get(format!("{}/plugins", sidecar_base(port)))
-        .header("x-gg-session", &gg_sid)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    res.error_for_status()
-        .map_err(|e| e.to_string())?
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub(crate) async fn agent_install_plugin(
-    webview: WebviewWindow,
-    client: State<'_, reqwest::Client>,
-    bundle_path: String,
-) -> Result<serde_json::Value, String> {
-    let port = port_for(&webview).ok_or("daemon not ready")?;
-    let gg_sid = session_for(&webview).ok_or("session not ready")?;
-    let res = client
-        .post(format!("{}/plugins/install", sidecar_base(port)))
-        .header("x-gg-session", &gg_sid)
-        .json(&serde_json::json!({ "bundlePath": bundle_path }))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    res.error_for_status()
-        .map_err(|e| e.to_string())?
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub(crate) async fn agent_remove_plugin(
-    webview: WebviewWindow,
-    client: State<'_, reqwest::Client>,
-    plugin_id: String,
-) -> Result<serde_json::Value, String> {
-    let port = port_for(&webview).ok_or("daemon not ready")?;
-    let gg_sid = session_for(&webview).ok_or("session not ready")?;
-    let mut endpoint = reqwest::Url::parse(&format!("{}/plugins/", sidecar_base(port)))
-        .map_err(|e| e.to_string())?;
-    endpoint
-        .path_segments_mut()
-        .map_err(|_| "invalid sidecar URL".to_string())?
-        .push(&plugin_id);
-    let res = client
-        .delete(endpoint)
-        .header("x-gg-session", &gg_sid)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    res.error_for_status()
-        .map_err(|e| e.to_string())?
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1260,6 +1299,24 @@ mod tests {
             serde_json::json!({ "text": "sæt det \"live\"" })
         );
         assert_eq!(mentor_order_body(""), serde_json::json!({ "text": "" }));
+    }
+
+    #[test]
+    fn prompt_result_rejects_refused_prompts() {
+        assert_eq!(prompt_result(reqwest::StatusCode::ACCEPTED, None), Ok(()));
+        let too_large = serde_json::json!({ "error": "request body too large" });
+        assert_eq!(
+            prompt_result(reqwest::StatusCode::PAYLOAD_TOO_LARGE, Some(&too_large)),
+            Err("request body too large".to_string())
+        );
+        let stopping = serde_json::json!({
+            "error": "run_cancelling",
+            "message": "The last run is still stopping.",
+        });
+        assert_eq!(
+            prompt_result(reqwest::StatusCode::CONFLICT, Some(&stopping)),
+            Err("The last run is still stopping.".to_string())
+        );
     }
 
     #[test]

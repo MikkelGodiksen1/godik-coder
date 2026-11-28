@@ -1,15 +1,26 @@
 import type http from "node:http";
-import { GEMINI_API_KEY, XIAOMI_CREDITS_KEY, dualAuthProvider } from "@kenkaiiii/gg-core";
-import { loginAnthropic } from "../core/oauth/anthropic.js";
-import { loginOpenAI } from "../core/oauth/openai.js";
-import { loginGemini } from "../core/oauth/gemini.js";
-import { loginKimi } from "../core/oauth/kimi.js";
-import { loginXai } from "../core/oauth/xai.js";
+import {
+  NotLoggedInError,
+  OPENAI_CHATGPT_KEY,
+  apiKeyStorageKeys,
+  dualAuthProvider,
+  signInWithClaudeCode,
+  signOutOfClaudeCode,
+} from "@kenkaiiii/gg-core";
+import { loginChatGPT, revokeChatGPTSignIn } from "../core/oauth/openai.js";
 import type { OAuthCredentials } from "../core/oauth/types.js";
 import { AUTH_PROVIDERS, type AuthMethod } from "../core/auth-providers.js";
 import type { ElicitResult } from "@modelcontextprotocol/client";
 import type { AskUserResult } from "../core/ask-user.js";
 import { readBody, json } from "./http.js";
+import { desktopGuidance } from "./desktop-guidance.js";
+import { log } from "../core/logger.js";
+import {
+  CatalogSyncError,
+  openRouterCatalogStatus,
+  resetOpenRouterCatalog,
+  syncOpenRouterCatalog,
+} from "../core/openrouter-catalog-store.js";
 import type { SessionRouteContext } from "./route-context.js";
 
 export function handleAuthRoutes(
@@ -22,6 +33,38 @@ export function handleAuthRoutes(
   // ── Provider auth (login) ───────────────────────────────
   if (method === "GET" && url === "/auth/status") {
     void ctx.authStatusPayload().then((payload) => json(res, 200, payload));
+    return true;
+  }
+
+  // ── OpenRouter catalog sync (the key's endpoint lists its own models) ──
+  if (url === "/providers/openrouter/catalog" && (method === "GET" || method === "DELETE")) {
+    const run = method === "GET" ? openRouterCatalogStatus : resetOpenRouterCatalog;
+    void run(ctx.auth)
+      .then((status) => {
+        if (method === "DELETE") ctx.broadcastAll("models_change", {});
+        json(res, 200, status);
+      })
+      .catch((err: unknown) => {
+        ctx.broadcastError("error", "openrouter catalog failed", err);
+        json(res, 500, { error: "Couldn't read the OpenRouter model list — see the sidecar log." });
+      });
+    return true;
+  }
+
+  if (method === "POST" && url === "/providers/openrouter/sync") {
+    void syncOpenRouterCatalog(ctx.auth)
+      .then((result) => {
+        ctx.broadcastAll("models_change", {});
+        json(res, 200, result);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof CatalogSyncError) {
+          json(res, 400, { error: err.message });
+          return;
+        }
+        ctx.broadcastError("error", "openrouter catalog sync failed", err);
+        json(res, 500, { error: "Model sync failed — see the sidecar log." });
+      });
     return true;
   }
 
@@ -49,10 +92,9 @@ export function handleAuthRoutes(
         json(res, 400, { error: "API key is required" });
         return;
       }
-      // Providers with multiple API-key variants (currently only Xiaomi: Token
-      // Plan vs. API Credits) store under the chosen variant's key/baseUrl,
-      // defaulting to the first variant. Single-variant providers fall back to
-      // the legacy provider-id storage key + flat apiKeyBaseUrl.
+      // Providers with a plan key and a pay-per-token key (Kimi, Xiaomi) store
+      // under the chosen variant's key/baseUrl, defaulting to the first variant.
+      // Single-key providers use the provider id + flat apiKeyBaseUrl.
       const chosenVariant =
         meta.apiKeyVariants?.find((v) => v.key === variant) ?? meta.apiKeyVariants?.[0];
       const storageKey = chosenVariant?.key ?? provider;
@@ -81,11 +123,14 @@ export function handleAuthRoutes(
   }
 
   if (method === "POST" && url === "/auth/oauth/start") {
-    void readBody(req, res).then((raw) => {
+    void readBody(req, res).then(async (raw) => {
       if (raw === null) return;
       let provider = "";
+      let account: string | undefined;
       try {
-        provider = (JSON.parse(raw) as { provider?: string }).provider ?? "";
+        const body = JSON.parse(raw) as { provider?: string; account?: string };
+        provider = body.provider ?? "";
+        account = body.account;
       } catch {
         json(res, 400, { error: "invalid JSON body" });
         return;
@@ -94,6 +139,14 @@ export function handleAuthRoutes(
       if (!meta || !meta.methods.includes("oauth")) {
         json(res, 400, { error: "provider does not support OAuth" });
         return;
+      }
+      // Another ChatGPT account or workspace, asked for while this window is
+      // still waiting on the browser (OpenAI's page may be a dead end saying
+      // the app is only for another workspace): end that wait and start over.
+      const newAccount = provider === "openai" && account === "new";
+      if (ctx.oauthInFlight && newAccount && ctx.oauthAttempt) {
+        ctx.oauthAttempt.abort.abort();
+        await ctx.oauthAttempt.done;
       }
       if (ctx.oauthInFlight) {
         json(res, 409, { error: "a login is already in progress" });
@@ -111,26 +164,30 @@ export function handleAuthRoutes(
       }
       ctx.oauthInFlight = true;
       ctx.oauthInFlightProviders.add(provider);
+      const abort = new AbortController();
+      let settle = (): void => {};
+      ctx.oauthAttempt = { abort, done: new Promise<void>((resolve) => (settle = resolve)) };
       json(res, 202, { accepted: true });
       void (async () => {
         const cb = ctx.authCallbacks();
         try {
-          let creds: OAuthCredentials;
-          let storageKey = provider;
-          if (provider === "anthropic") creds = await loginAnthropic(cb);
-          else if (provider === "openai") creds = await loginOpenAI(cb);
-          else if (provider === "gemini") creds = await loginGemini(cb);
-          else if (provider === "moonshot" || provider === "xai") {
-            // Subscription OAuth (Kimi plan / SuperGrok-X Premium) stores under
-            // a distinct key so it can coexist with the provider's API key.
-            const dual = dualAuthProvider(provider);
-            if (!dual) throw new Error(`No subscription storage key for ${provider}`);
-            creds = provider === "moonshot" ? await loginKimi(cb) : await loginXai(cb);
-            storageKey = dual.oauthKey;
+          // Claude Code holds the Claude login; auth.json only gets a marker.
+          if (provider === "anthropic") await signInWithClaudeCode(ctx.auth, cb);
+          else if (provider === "openai") {
+            // Continue with ChatGPT: stored apart from the OpenAI API key so the
+            // two coexist. The current sign-in's ID token skips the account picker.
+            const previous = newAccount
+              ? undefined
+              : await ctx.auth.getCredentials(OPENAI_CHATGPT_KEY);
+            const creds = await loginChatGPT(cb, {
+              ...(previous ? { previous } : {}),
+              ...(newAccount ? { newAccount } : {}),
+              signal: abort.signal,
+            });
+            await ctx.auth.setCredentials(OPENAI_CHATGPT_KEY, creds);
           } else {
-            throw new Error(`OAuth not implemented for ${provider}`);
+            throw new Error(`Sign-in not implemented for ${provider}`);
           }
-          await ctx.auth.setCredentials(storageKey, creds);
           // Terminal outcome of a GLOBAL change: every window's login modal
           // should close and its provider list refresh, not just the one
           // that started the flow.
@@ -139,17 +196,31 @@ export function handleAuthRoutes(
           // The OAuth provider's models just became selectable everywhere.
           ctx.broadcastAll("models_change", {});
         } catch (err) {
+          // Replaced by a new attempt from this window: that one reports for both.
+          if (abort.signal.aborted) return;
           // Deliberately session-scoped: this is the outcome of ONE window's
           // attempt. Another window that never pressed Connect has nothing to
           // show an error about, and its modal correctly still offers login.
+          const message = err instanceof Error ? err.message : String(err);
+          log("WARN", "auth", "sign-in failed", {
+            provider,
+            message,
+            ...(err instanceof Error && err.stack ? { stack: err.stack } : {}),
+          });
+          // Shown inside the sign-in dialog: "not logged in" there means the sign-in didn't take.
           ctx.broadcast("auth_error", {
             provider,
-            message: err instanceof Error ? err.message : String(err),
+            message:
+              err instanceof NotLoggedInError
+                ? `${meta.label} sign-in didn't finish. Try again.`
+                : desktopGuidance(message),
           });
         } finally {
           ctx.oauthInFlight = false;
           ctx.oauthInFlightProviders.delete(provider);
           ctx.pendingCode = null;
+          ctx.oauthAttempt = null;
+          settle();
         }
       })();
     });
@@ -263,37 +334,47 @@ export function handleAuthRoutes(
     void readBody(req, res).then(async (raw) => {
       if (raw === null) return;
       let provider: string;
-      let logoutMethod: AuthMethod | undefined;
+      let logoutMethod: AuthMethod | "legacy" | undefined;
       try {
         const body = JSON.parse(raw) as { provider?: string; method?: string };
         provider = body.provider ?? "";
         logoutMethod =
-          body.method === "oauth" || body.method === "apikey" ? body.method : undefined;
+          body.method === "oauth" || body.method === "apikey" || body.method === "legacy"
+            ? body.method
+            : undefined;
       } catch {
         json(res, 400, { error: "invalid JSON body" });
         return;
       }
       const dual = dualAuthProvider(provider);
+      let revoked: boolean | undefined;
+      // `legacy` dismisses a retired sign-in and touches nothing else.
+      if (logoutMethod === "legacy") {
+        await ctx.auth.takeLegacySignIn(provider);
+        ctx.broadcast("auth_done", { provider });
+        json(res, 200, { ok: true });
+        return;
+      }
       // A dual-auth provider can be disconnected one method at a time: dropping
-      // a spent API key should not sign the user out of their subscription, and
-      // vice versa. Omitting `method` still clears everything (the plain
-      // "Disconnect" action).
+      // a spent API key should not sign the user out of their plan, and vice
+      // versa. Omitting `method` clears everything (the plain "Disconnect").
       if (logoutMethod !== "apikey") {
-        await ctx.auth.clearCredentials(dual ? dual.oauthKey : provider);
+        if (provider === "anthropic") await signOutOfClaudeCode(ctx.auth);
+        else if (dual) {
+          const plan = await ctx.auth.getCredentials(dual.oauthKey);
+          // End the renewable session at OpenAI before dropping it locally.
+          if (provider === "openai" && plan) revoked = await revokeChatGPTSignIn(plan);
+          await ctx.auth.clearCredentials(dual.oauthKey);
+        }
       }
       if (logoutMethod !== "oauth") {
-        // Non-dual providers store their only credential under the provider id,
-        // so this covers both them and a dual provider's API key — except
-        // Gemini, whose provider id holds the OAuth login and whose API key
-        // lives under its own key.
-        if (provider === "gemini") await ctx.auth.clearCredentials(GEMINI_API_KEY);
-        else await ctx.auth.clearCredentials(provider);
-        // Xiaomi's API Credits credential lives under a distinct key — clear it
-        // too so "disconnect" fully removes both the Token Plan and Credits keys.
-        if (provider === "xiaomi") await ctx.auth.clearCredentials(XIAOMI_CREDITS_KEY);
+        // Every API key the provider holds: the plan key and the pay-per-token
+        // key for Kimi and Xiaomi, `gemini-api` for Gemini.
+        for (const key of apiKeyStorageKeys(provider)) await ctx.auth.clearCredentials(key);
+        await ctx.auth.takeLegacySignIn(provider);
       }
       ctx.broadcast("auth_done", { provider });
-      json(res, 200, { ok: true });
+      json(res, 200, { ok: true, ...(revoked !== undefined ? { revoked } : {}) });
     });
     return true;
   }

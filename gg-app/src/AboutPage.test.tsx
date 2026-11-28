@@ -13,8 +13,9 @@ vi.mock("./changelog", () => ({
   ],
 }));
 
-import { openWhatsNewWindow } from "./agent";
+import { openUrl, openWhatsNewWindow } from "./agent";
 import { AboutKen, AboutPage } from "./AboutPage";
+import { SOURCE_URL } from "./about-content";
 
 afterEach(() => {
   cleanup();
@@ -37,8 +38,21 @@ describe("AboutPage", () => {
     await renderPage();
 
     expect(screen.getByRole("heading", { name: "Godik" })).not.toBeNull();
-    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    // The only link is the fork's AGPL source link.
+    const links = screen.queryAllByRole("link");
+    expect(links.map((l) => l.getAttribute("href"))).toEqual([SOURCE_URL]);
+    expect(SOURCE_URL).not.toMatch(/KenKaiii|skool|youtube/i);
     expect(document.querySelector(".about-maker")?.textContent).not.toMatch(/Ken|Skool|YouTube/);
+  });
+
+  it("states the AGPL license and opens the source code in the browser", async () => {
+    await renderPage();
+
+    expect(
+      screen.getByText(/free software under the GNU AGPL-3\.0, with no warranty/),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Source code" }));
+    expect(openUrl).toHaveBeenCalledWith(SOURCE_URL);
   });
 
   it("dates GG Coder from the CLI and the calendar from the desktop app", async () => {

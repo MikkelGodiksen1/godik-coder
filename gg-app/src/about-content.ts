@@ -2,6 +2,8 @@ import { CODER_NAME, MENTOR_NAME } from "./brand";
 import type { KenFace } from "./goal-ken-talk";
 import { formatMonthYear, type ShipLog } from "./about-ship-log";
 
+// The fork's own repo: AGPL-3.0 asks for the source of the version users run.
+export const SOURCE_URL = "https://github.com/MikkelGodiksen1/godik-coder";
 /**
  * When GG Coder began: the repo's first commit, as the command-line tool. The
  * desktop app came later; its first release is the changelog's oldest entry.

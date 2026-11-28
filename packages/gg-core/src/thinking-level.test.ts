@@ -12,7 +12,7 @@ import type { ThinkingLevel } from "@kenkaiiii/gg-ai";
 describe("getLowestThinkingLevel", () => {
   it.each([
     ["anthropic", "claude-opus-5-5"],
-    ["openai", "gpt-6.1-sol"],
+    ["openai", "gpt-6.2-sol"],
     ["gemini", "gemini-3.8-flash"],
     ["glm", "glm-5.3"],
     ["deepseek", "deepseek-v4-pro"],
@@ -31,8 +31,8 @@ describe("getLowestThinkingLevel", () => {
 });
 
 describe("thinking-level helpers", () => {
-  it("cycles GPT-6 Astra through the full six-rung ladder up to ultra", () => {
-    expect(getSupportedThinkingLevels("openai", "gpt-6-astra")).toEqual([
+  it("cycles GPT-6.2 Astra through the full six-rung ladder up to ultra", () => {
+    expect(getSupportedThinkingLevels("openai", "gpt-6.2-astra")).toEqual([
       "low",
       "medium",
       "high",
@@ -40,9 +40,9 @@ describe("thinking-level helpers", () => {
       "max",
       "ultra",
     ]);
-    expect(getNextThinkingLevel("openai", "gpt-6-astra", undefined)).toBe("low");
-    expect(getNextThinkingLevel("openai", "gpt-6-astra", "max")).toBe("ultra");
-    expect(getNextThinkingLevel("openai", "gpt-6-astra", "ultra")).toBeUndefined();
+    expect(getNextThinkingLevel("openai", "gpt-6.2-astra", undefined)).toBe("low");
+    expect(getNextThinkingLevel("openai", "gpt-6.2-astra", "max")).toBe("ultra");
+    expect(getNextThinkingLevel("openai", "gpt-6.2-astra", "ultra")).toBeUndefined();
   });
 
   it("keeps the legacy medium/high ladder for unregistered custom GPT ids", () => {
@@ -52,10 +52,10 @@ describe("thinking-level helpers", () => {
 
   it("exposes Ultra only for GPT-6 models that support proactive delegation", () => {
     const baseLevels = ["low", "medium", "high", "xhigh", "max"];
-    expect(getSupportedThinkingLevels("openai", "gpt-6.1-sol")).toEqual([...baseLevels, "ultra"]);
+    expect(getSupportedThinkingLevels("openai", "gpt-6.2-sol")).toEqual([...baseLevels, "ultra"]);
     expect(getSupportedThinkingLevels("openai", "gpt-6-luna")).toEqual(baseLevels);
-    expect(getNextThinkingLevel("openai", "gpt-6.1-sol", "max")).toBe("ultra");
-    expect(getNextThinkingLevel("openai", "gpt-6.1-sol", "ultra")).toBeUndefined();
+    expect(getNextThinkingLevel("openai", "gpt-6.2-sol", "max")).toBe("ultra");
+    expect(getNextThinkingLevel("openai", "gpt-6.2-sol", "ultra")).toBeUndefined();
   });
 
   it("cycles Anthropic adaptive Opus models through max, including xhigh", () => {
@@ -97,15 +97,18 @@ describe("thinking-level helpers", () => {
     expect(getNextThinkingLevel("anthropic", "claude-haiku-5-5", "max")).toBeUndefined();
   });
 
-  it("cycles Claude Fable 5.1 through the adaptive ladder without xhigh", () => {
-    expect(getSupportedThinkingLevels("anthropic", "claude-fable-5-1")).toEqual([
-      "low",
-      "medium",
-      "high",
-      "max",
-    ]);
-    expect(getNextThinkingLevel("anthropic", "claude-fable-5-1", "high")).toBe("max");
-    expect(isThinkingLevelSupported("anthropic", "claude-fable-5-1", "xhigh")).toBe(false);
+  it("cycles Claude Fable 5.2 (and its fast tier) through the full adaptive ladder, including xhigh", () => {
+    for (const model of ["claude-fable-5-2", "claude-fable-5-2-fast"]) {
+      expect(getSupportedThinkingLevels("anthropic", model)).toEqual([
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ]);
+      expect(getNextThinkingLevel("anthropic", model, "high")).toBe("xhigh");
+      expect(isThinkingLevelSupported("anthropic", model, "xhigh")).toBe(true);
+    }
   });
 
   it("cycles xAI Grok 4.7 through low, medium, high, and its xhigh rung", () => {
@@ -163,22 +166,28 @@ describe("thinking-level helpers", () => {
     expect(isThinkingLevelSupported("moonshot", "kimi-k3", "medium")).toBe(false);
   });
 
-  it("cycles GLM-5.3 through the endpoint's declared effort ladder", () => {
+  it("cycles GLM-5.4 through the endpoint's declared effort ladder", () => {
     // Verified live: an unlisted effort 400s with `none, minimal, low, medium,
     // high, xhigh, max`. `none` is what the thinking toggle already does and
     // `minimal` has no ThinkingLevel counterpart, so five rungs are exposed.
-    expect(getSupportedThinkingLevels("glm", "glm-5.3")).toEqual([
+    expect(getSupportedThinkingLevels("glm", "glm-5.4")).toEqual([
       "low",
       "medium",
       "high",
       "xhigh",
       "max",
     ]);
-    expect(getNextThinkingLevel("glm", "glm-5.3", undefined)).toBe("low");
-    expect(getNextThinkingLevel("glm", "glm-5.3", "high")).toBe("xhigh");
-    expect(getNextThinkingLevel("glm", "glm-5.3", "xhigh")).toBe("max");
-    expect(getNextThinkingLevel("glm", "glm-5.3", "max")).toBeUndefined();
-    expect(isThinkingLevelSupported("glm", "glm-5.3", "ultra")).toBe(false);
+    expect(getNextThinkingLevel("glm", "glm-5.4", undefined)).toBe("low");
+    expect(getNextThinkingLevel("glm", "glm-5.4", "high")).toBe("xhigh");
+    expect(getNextThinkingLevel("glm", "glm-5.4", "xhigh")).toBe("max");
+    expect(getNextThinkingLevel("glm", "glm-5.4", "max")).toBeUndefined();
+    expect(isThinkingLevelSupported("glm", "glm-5.4", "ultra")).toBe(false);
+  });
+
+  it("offers GLM-5.3 only the low/high/max rungs its endpoint now accepts", () => {
+    expect(getSupportedThinkingLevels("glm", "glm-5.3")).toEqual(["low", "high", "max"]);
+    expect(getNextThinkingLevel("glm", "glm-5.3", "low")).toBe("high");
+    expect(isThinkingLevelSupported("glm", "glm-5.3", "medium")).toBe(false);
   });
 
   it("keeps non-cycling providers at their model's sole supported effort", () => {
@@ -286,6 +295,27 @@ describe("local models", () => {
     expect(isThinkingLevelSupported("local", "local/ollama/qwen3", "xhigh")).toBe(false);
   });
 
+  it("offers exactly the ladder a synced gateway model declared", () => {
+    registerRuntimeModels([
+      {
+        ...base,
+        id: "openrouter/deepseek-flash",
+        name: "deepseek-flash",
+        provider: "openrouter",
+        supportsThinking: true,
+        maxThinkingLevel: "max",
+        thinkingLevels: ["low", "high", "xhigh", "max"],
+      },
+    ]);
+
+    expect(getSupportedThinkingLevels("openrouter", "openrouter/deepseek-flash")).toEqual([
+      "low",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+  });
+
   it("offers nothing for an unknown local id (never discovered)", () => {
     expect(getSupportedThinkingLevels("local", "local/ollama/ghost")).toEqual([]);
   });
@@ -298,5 +328,23 @@ describe("local models", () => {
     expect(clampThinkingForPlanMode("medium")).toBe("medium");
     expect(clampThinkingForPlanMode("low")).toBe("low");
     expect(clampThinkingForPlanMode(undefined)).toBeUndefined();
+  });
+});
+
+describe("MiniMax thinking levels", () => {
+  it("offers M3.1 Flash's full low→max effort ladder and cycles through it", () => {
+    expect(getSupportedThinkingLevels("minimax", "MiniMax-M3.1-Flash")).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(getNextThinkingLevel("minimax", "MiniMax-M3.1-Flash", "high")).toBe("xhigh");
+    expect(getNextThinkingLevel("minimax", "MiniMax-M3.1-Flash", "max")).toBeUndefined();
+  });
+
+  it("keeps M3 as a plain on/off toggle", () => {
+    expect(getSupportedThinkingLevels("minimax", "MiniMax-M3")).toEqual(["high"]);
   });
 });

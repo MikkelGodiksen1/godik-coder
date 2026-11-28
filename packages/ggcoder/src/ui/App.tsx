@@ -58,9 +58,9 @@ import {
 } from "../core/auto-update.js";
 import { SettingsManager, type Settings } from "../core/settings-manager.js";
 import { PROMPT_COMMANDS } from "../core/prompt-commands.js";
-import { getAnnouncedLanguages, markLanguagesAnnounced } from "../core/setup-history.js";
 import { loadCustomCommands, type CustomCommand } from "../core/custom-commands.js";
 import { detectLanguages, type LanguageId } from "../core/language-detector.js";
+import { planLanguagePackUpdate } from "./language-pack-update.js";
 import { detectVerifyCommands } from "../core/verify-commands.js";
 import type { Skill } from "../core/skills.js";
 import type { CheckpointInfo, CheckpointStore, RestoreMode } from "../core/checkpoint-store.js";
@@ -75,8 +75,10 @@ import {
   type PlanStep,
 } from "../utils/plan-steps.js";
 import type { MCPClientManager } from "../core/mcp/index.js";
-import { getAllMcpServers } from "../core/mcp/index.js";
+import { getAllMcpServers, usesZaiMcpServers } from "../core/mcp/index.js";
 import type { AuthStorage } from "../core/auth-storage.js";
+import { apiKeyStorageKeys } from "@kenkaiiii/gg-core";
+import { resolveClaudeCodeProcess } from "../core/claude-code/complete.js";
 import {
   trimFlushedItems,
   flushOnTurnText,
@@ -198,7 +200,6 @@ export interface AppProps {
   apiKey?: string;
   baseUrl?: string;
   accountId?: string;
-  projectId?: string;
   cwd: string;
   version: string;
   showTokenUsage?: boolean;
@@ -207,7 +208,7 @@ export interface AppProps {
   loggedInProviders?: Provider[];
   credentialsByProvider?: Record<
     string,
-    { accessToken: string; accountId?: string; projectId?: string; baseUrl?: string }
+    { accessToken: string; accountId?: string; baseUrl?: string }
   >;
   initialHistory?: CompletedItem[];
   sessionsDir?: string;
@@ -532,7 +533,7 @@ export function App(props: AppProps) {
   );
   const idealReviewEnabledRef = useRef(idealReviewEnabled);
   /**
-   * Languages whose style packs are currently injected into the system prompt.
+   * Languages whose verify commands are currently in the system prompt.
    * Grown by `maybeInjectLanguagePacks` after `write`/`bash` tool results when
    * the language detector sees new marker files.
    * Only grows within a session; we never strip packs once injected (cheaper
@@ -679,7 +680,6 @@ export function App(props: AppProps) {
     .find((c) => c !== undefined);
   const activeApiKey = currentCreds?.accessToken ?? props.apiKey;
   const activeAccountId = currentCreds ? currentCreds.accountId : props.accountId;
-  const activeProjectId = currentCreds ? currentCreds.projectId : props.projectId;
   const activeBaseUrl =
     currentProvider === "gemini" ? undefined : currentCreds ? currentCreds.baseUrl : props.baseUrl;
   const contextWindowOptions = useMemo(
@@ -761,43 +761,43 @@ export function App(props: AppProps) {
       if (!injectedLanguagesRef.current.has(id)) added.push(id);
     }
     if (added.length === 0) {
-      // No new packs to inject. The with-packs path below is gated via
-      // getAnnouncedLanguages / markLanguagesAnnounced: badge fires once per
-      // (cwd, language) and stays silent on subsequent sessions / /clear.
       if (source === "initial" && injectedLanguagesRef.current.size === 0) {
-        log("INFO", "language", `No style packs detected for ${cwd}`, { source });
+        log("INFO", "language", `No languages detected for ${cwd}`, { source });
       }
       return;
     }
+    // Rewriting the system prompt after the first reply discards the whole
+    // prompt cache; append the update as a message between turns instead.
+    const plan = planLanguagePackUpdate({
+      added: new Set(added),
+      cwd,
+      hasReply: messagesRef.current.some((m) => m.role === "assistant"),
+      betweenTurns: source === "input" && !agentLoopRef.current?.isRunning,
+    });
+    if (plan.kind === "defer" || plan.kind === "none") return;
     injectedLanguagesRef.current = detected;
     try {
-      await replaceSystemPrompt({ cwd, activeLanguages: detected });
+      if (plan.kind === "append") {
+        messagesRef.current.push(plan.message);
+      } else {
+        await replaceSystemPrompt({ cwd, activeLanguages: detected });
+      }
       const verifyCmds = detectVerifyCommands(cwd, detected);
-      const tag = source === "initial" ? "Initial style packs" : "Style pack(s) loaded";
+      const tag = source === "initial" ? "Initial languages" : "Language(s) detected";
       log("INFO", "language", `${tag}: ${added.join(", ")}`, {
         source,
         active: [...detected].join(","),
         verify_count: String(verifyCmds.length),
         verify: verifyCmds.map((c) => `${c.language}:${c.label}=${c.command}`).join(" | "),
       });
-      // The badge is purely user-facing notification ("hey, this pack just
-      // turned on"). The system prompt is already updated above — that's the
-      // load-bearing part. We persist the announced set per-cwd so /clear,
-      // restart, and new sessions stay quiet for packs the user has seen.
-      const alreadyAnnounced = new Set(getAnnouncedLanguages(cwd));
-      const toAnnounce = added.filter((id) => !alreadyAnnounced.has(id));
-      if (toAnnounce.length > 0) {
-        markLanguagesAnnounced(cwd, toAnnounce);
-        setLiveItems((prev) => [...prev, { kind: "style_pack", added: toAnnounce, id: getId() }]);
-      }
     } catch (err) {
       log("WARN", "language", `Detection apply failed (${source}): ${(err as Error).message}`);
     }
   };
 
   // Initial language detection — runs once on mount so existing projects with
-  // marker files (package.json, Cargo.toml, etc.) get their style packs from
-  // turn 1, with a visible badge.
+  // marker files (package.json, Cargo.toml, etc.) get their verify commands
+  // from turn 1.
   useEffect(() => {
     void applyLanguageDetectionRef.current("initial");
   }, []);
@@ -865,7 +865,6 @@ export function App(props: AppProps) {
       contextWindowOptions,
       activeApiKey,
       activeAccountId,
-      activeProjectId,
       activeBaseUrl,
       setLiveItems,
       getId,
@@ -909,7 +908,6 @@ export function App(props: AppProps) {
       return {
         apiKey: creds.accessToken,
         accountId: creds.accountId,
-        projectId: creds.projectId,
       };
     },
     [authStorage, currentProvider, currentModel],
@@ -932,8 +930,10 @@ export function App(props: AppProps) {
       apiKey: activeApiKey,
       baseUrl: activeBaseUrl,
       accountId: activeAccountId,
-      projectId: activeProjectId,
       resolveCredentials: authStorage ? resolveCredentials : undefined,
+      resolveClaudeCode: authStorage
+        ? () => resolveClaudeCodeProcess(authStorage, currentProvider, props.cwd)
+        : undefined,
       transformContext,
       getLoopBreakMessage: (stats, stage) => {
         if (!idealReviewEnabledRef.current) return null;
@@ -949,14 +949,14 @@ export function App(props: AppProps) {
         ]);
         return buildLoopBreakMessage(decision.reasons, stage === 2);
       },
-      getRegroundingMessage: (originalRequest) => {
+      getRegroundingMessage: (originalRequest, decisions) => {
         if (!idealReviewEnabledRef.current) return null;
         log("INFO", "reground", "Injecting re-grounding after compaction", {});
         setLiveItems((prev) => [
           ...prev,
           { kind: "ideal_hook", text: REGROUNDING_NOTICE_TEXT, tone: "info", id: getId() },
         ]);
-        return buildRegroundingMessage(originalRequest);
+        return buildRegroundingMessage(originalRequest, decisions);
       },
     },
     {
@@ -2215,6 +2215,8 @@ export function App(props: AppProps) {
       const newProvider = value.slice(0, colonIdx) as Provider;
       const newModelId = value.slice(colonIdx + 1);
       log("INFO", "model", `Model changed`, { provider: newProvider, model: newModelId });
+      const prevProviderId = currentProviderRef.current;
+      const prevModelId = currentModelRef.current;
       // Keep the ref in sync before any prompt rebuild so the identity (Claude
       // Code vs GG Coder) reflects the newly selected provider immediately.
       currentProviderRef.current = newProvider;
@@ -2242,62 +2244,64 @@ export function App(props: AppProps) {
             rebuildPromptWithTools(next);
             return next;
           });
-
-          // Reconnect MCP servers ONLY when the resolved server set actually
-          // changes. GLM is the only provider with a different set (Z.AI
-          // servers), so a switch that doesn't involve GLM on either side
-          // keeps the identical set — tearing down a live stdio child and
-          // re-spawning `npx` there only risks a failed
-          // re-spawn that would silently drop the tools.
-          const glmInvolved = newProvider === "glm" || prevProvider === "glm";
-          const mcpManager = props.mcpManager;
-          if (mcpManager && glmInvolved) {
-            void (async () => {
-              // Disconnect old MCP servers
-              await mcpManager.dispose();
-
-              // Remove old MCP tools, connect new ones
-              let apiKey: string | undefined;
-              if (newProvider === "glm" && props.authStorage) {
-                try {
-                  const glmCreds = await props.authStorage.resolveCredentials("glm");
-                  apiKey = glmCreds.accessToken;
-                } catch {
-                  // GLM not configured — skip Z.AI MCP servers
-                }
-              } else if (newProvider === "glm") {
-                apiKey = props.credentialsByProvider?.["glm"]?.accessToken;
-              }
-              try {
-                // Use getAllMcpServers so user-configured servers (from
-                // ~/.gg/mcp.json and ./.gg/mcp.json) survive the reconnect —
-                // getMCPServers returns provider defaults only.
-                const servers = await getAllMcpServers(newProvider, apiKey, props.cwd);
-                const mcpTools = await mcpManager.connectAll(servers);
-                setCurrentTools((prev) => {
-                  const next = [...prev.filter((t) => !t.name.startsWith("mcp__")), ...mcpTools];
-                  rebuildPromptWithTools(next);
-                  return next;
-                });
-                log("INFO", "mcp", `MCP servers reconnected for provider ${newProvider}`);
-              } catch (err) {
-                log(
-                  "WARN",
-                  "mcp",
-                  `MCP reconnection failed: ${err instanceof Error ? err.message : String(err)}`,
-                );
-                // Still remove old MCP tools even if reconnection fails
-                setCurrentTools((prev) => {
-                  const next = prev.filter((t) => !t.name.startsWith("mcp__"));
-                  rebuildPromptWithTools(next);
-                  return next;
-                });
-              }
-            })();
-          }
         }
         return newProvider;
       });
+
+      // Reconnect MCP servers ONLY when the Z.AI server set flips on or off
+      // (GLM-5.3 ↔ anything else) — every other switch keeps the identical set,
+      // and tearing down a live stdio child to re-spawn `npx` only risks a
+      // failed re-spawn that would silently drop the tools.
+      const needsZai = usesZaiMcpServers(newProvider, newModelId);
+      const mcpManager = props.mcpManager;
+      if (mcpManager && needsZai !== usesZaiMcpServers(prevProviderId, prevModelId)) {
+        void (async () => {
+          // Disconnect old MCP servers
+          await mcpManager.dispose();
+
+          // Remove old MCP tools, connect new ones
+          let apiKey: string | undefined;
+          if (needsZai && props.authStorage) {
+            try {
+              const glmCreds = await props.authStorage.resolveCredentials("glm", {
+                storageKeys: apiKeyStorageKeys("glm"),
+              });
+              apiKey = glmCreds.accessToken;
+            } catch {
+              // GLM not configured — skip Z.AI MCP servers
+            }
+          } else if (needsZai) {
+            apiKey = apiKeyStorageKeys("glm")
+              .map((key) => props.credentialsByProvider?.[key]?.accessToken)
+              .find(Boolean);
+          }
+          try {
+            // Use getAllMcpServers so user-configured servers (from
+            // ~/.gg/mcp.json and ./.gg/mcp.json) survive the reconnect —
+            // getMCPServers returns provider defaults only.
+            const servers = await getAllMcpServers(newProvider, apiKey, props.cwd);
+            const mcpTools = await mcpManager.connectAll(servers);
+            setCurrentTools((prev) => {
+              const next = [...prev.filter((t) => !t.name.startsWith("mcp__")), ...mcpTools];
+              rebuildPromptWithTools(next);
+              return next;
+            });
+            log("INFO", "mcp", `MCP servers reconnected for provider ${newProvider}`);
+          } catch (err) {
+            log(
+              "WARN",
+              "mcp",
+              `MCP reconnection failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            // Still remove old MCP tools even if reconnection fails
+            setCurrentTools((prev) => {
+              const next = prev.filter((t) => !t.name.startsWith("mcp__"));
+              rebuildPromptWithTools(next);
+              return next;
+            });
+          }
+        })();
+      }
 
       // The `read` tool's video capability (its description + native-video
       // execute path) is baked in at creation from the model's `maxVideoBytes`.
@@ -2344,6 +2348,8 @@ export function App(props: AppProps) {
               | "deepseek"
               | "openrouter"
               | "huggingface"
+              | "opencode"
+              | "opencode-go"
               | "sakana"
               | "xai",
           );
@@ -2396,10 +2402,8 @@ export function App(props: AppProps) {
       // Project audits / one-shot analysis
       "init",
       "expand",
-      "compare",
       // Setup / installers
       "setup-commit",
-      "setup-ci",
     ];
     const orderedPromptCommands = promptOrder
       .map(fromPrompt)

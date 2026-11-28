@@ -1,309 +1,103 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { Message } from "@kenkaiiii/gg-ai";
 import { createAutopilotRunner, type AutopilotRunnerContext } from "./autopilot-runner.js";
-import { buildPlanRevisionPrompt, frameAutopilotInjection } from "../core/autopilot-cycle.js";
-import {
-  MentorOrders,
-  PLAN_DECIDED_BY_USER_REASON,
-  PLAN_NOT_APPROVED_ORDER_REASON,
-  planHumanOrderReason,
-  type MentorOrderResult,
-} from "../core/mentor-order.js";
-import { RunClaim } from "../core/run-claim.js";
+import type { AskUserPrompt } from "../core/ask-user.js";
 
-/**
- * GODIK CODER — a Mentor-ordre given against a submitted plan runs through the
- * cycle's plan branch with the REAL runner (createAutopilotRunner), the REAL
- * order store and run claim, and a scripted reviewer. Only the session, the
- * sidecar's plan state and the run bracket are stand-ins, written the way
- * app-sidecar.ts behaves (clearPendingPlan bumps planGeneration, runAgent flips
- * `running`).
- */
-const IMPLEMENT = "The plan has been approved. Implement it now, following each step in order.";
-const ORDER = "godkend planen når den er færdig";
-const PLAN = "# Plan\n\n## Steps\n1. Add the thing\n2. Test the thing\n";
+const prompt: AskUserPrompt = {
+  id: "ask-1",
+  questions: [{ id: "go", question: "Add the test?", kind: "confirm" }],
+};
 
-type Msg = { role: "user" | "assistant"; content: string };
-
-interface Harness {
-  ctx: AutopilotRunnerContext;
-  api: ReturnType<typeof createAutopilotRunner>;
-  orders: MentorOrders;
-  /** Every digest the reviewer got, in order. */
-  reviews: string[];
-  /** Every prompt GC's session got, in order. */
-  gcPrompts: string[];
-  broadcasts: string[];
-  calls: { accepted: number; newSessions: number; revisionModes: number };
-  results: () => MentorOrderResult[];
-}
-
-function harness(opts: {
-  /** The reviewer's replies, one per review, in order. */
-  verdicts: string[];
-  /** Runs inside the reviewer's call number `n` (0-based), before it answers. */
-  duringReview?: (n: number, h: Harness) => void;
-  /** Runs inside each GC prompt. */
-  duringGcPrompt?: (text: string, h: Harness) => void;
-}): Harness {
-  const verdicts = [...opts.verdicts];
-  const gcMessages: Msg[] = [
-    { role: "user", content: "Plan a settings page" },
-    { role: "assistant", content: "Plan submitted." },
-  ];
-  const kenMessages: Msg[] = [];
-  const broadcasts: string[] = [];
-  const reviews: string[] = [];
-  const gcPrompts: string[] = [];
-  const calls = { accepted: 0, newSessions: 0, revisionModes: 0 };
-  const orders = new MentorOrders({
-    broadcast: () => {},
-    persist: async () => {},
-  });
-  // eslint-disable-next-line prefer-const -- assigned once the harness exists
-  let h: Harness;
+// A Ken session that replies from a script, one reply per prompt.
+function harness(replies: string[]) {
   const ken = {
-    prompt: async (digest: string) => {
-      const n = reviews.length;
-      reviews.push(digest);
-      opts.duringReview?.(n, h);
-      kenMessages.push({ role: "assistant", content: verdicts.shift() ?? "" });
+    messages: [] as Message[],
+    prompts: [] as string[],
+    concurrent: 0,
+    maxConcurrent: 0,
+    async prompt(text: string) {
+      this.prompts.push(text);
+      this.concurrent += 1;
+      this.maxConcurrent = Math.max(this.maxConcurrent, this.concurrent);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      this.messages.push({ role: "assistant", content: replies.shift() ?? "" });
+      this.concurrent -= 1;
     },
-    getMessages: () => kenMessages,
-    newSession: async () => {},
-  };
-  const session = {
-    getMessages: () => gcMessages,
-    getVerificationEvidence: () => [],
-    getVerificationProblem: () => null,
-    getRunVerificationActivity: () => ({ evidence: [] }),
-    getPlanMode: () => false,
-    getPersistedTranscriptCount: () => gcMessages.length,
-    getQueuedCount: () => 0,
-    takeNextQueuedMessage: () => undefined,
-    listQueuedMessages: () => [],
-    newSession: async () => {
-      calls.newSessions++;
-      gcMessages.length = 0;
+    getMessages() {
+      return this.messages;
     },
-    prompt: async (text: string) => {
-      gcPrompts.push(text);
-      opts.duringGcPrompt?.(text, h);
-      gcMessages.push({ role: "user", content: text }, { role: "assistant", content: "Done." });
-    },
-    persistAutopilotMarker: async () => {},
-    persistAppMarker: async () => {},
   };
   const ctx = {
+    autopilot: true,
     autopilotReviewing: false,
-    broadcast: (type: string) => broadcasts.push(type),
-    ensureKenAutoSession: async () => ken,
-    cwd: "/nonexistent/godik-runner-test",
-    gitBranch: "main",
-    session,
-    injectedAutopilotPrompts: [],
-    loadWorkflowCommandSpecs: async () => [],
     autopilotCancelled: false,
-    broadcastError: (type: string) => broadcasts.push(type),
-    pendingKenAutoModel: null,
-    syncKenAutoModel: async () => {},
-    pendingPlanPath: "/nonexistent/godik-runner-test/plan.md" as string | null,
-    planGeneration: 1,
-    pendingPlanContent: PLAN,
-    autopilot: false,
-    runLifecycle: { begin: () => ({ generation: 1 }), running: false },
-    abortOwnedWork: () => {},
-    pendingCancelDrain: null,
-    autopilotActive: false,
-    MAX_AUTOPILOT_ROUNDS: 5,
-    activateApprovedPlan: async () => {
-      calls.accepted++;
-      return 2;
+    cwd: "/project",
+    gitBranch: "main",
+    injectedAutopilotPrompts: [] as string[],
+    pendingKenAutoModel: null as AutopilotRunnerContext["pendingKenAutoModel"],
+    pendingPlanPath: null,
+    session: {
+      getMessages: () => [{ role: "user", content: "add a regression test" }] as Message[],
+      getVerificationEvidence: () => [],
+      getVerificationProblem: () => null,
     },
-    clearPendingPlan: () => {
-      if (ctx.pendingPlanPath === null) return;
-      ctx.pendingPlanPath = null;
-      ctx.planGeneration++;
-    },
-    planProgressPayload: () => ({ total: 2, completed: [] }),
-    IMPLEMENT_PLAN_PROMPT: IMPLEMENT,
-    runAgent: async (_label: string, run: () => Promise<void>) => {
-      ctx.running = true;
-      try {
-        await run();
-      } finally {
-        ctx.running = false;
-      }
-    },
-    kenAutoSession: ken,
-    reenterPlanModeForRevision: async () => {
-      calls.revisionModes++;
-    },
-    finishOwnedGeneration: () => false,
-    drainingStrandedQueue: false,
-    running: false,
-    offerPendingPlan: () => {},
-    deactivateApprovedPlan: () => {},
-    taskRunAll: false,
-    ruleSuggestions: { noteHumanStop: () => {} },
-    mentorOrders: orders,
-    runClaim: new RunClaim(),
-  } as unknown as AutopilotRunnerContext & { pendingPlanPath: string | null };
-  const api = createAutopilotRunner(ctx);
-  h = {
-    ctx,
-    api,
-    orders,
-    reviews,
-    gcPrompts,
-    broadcasts,
-    calls,
-    results: () => orders.snapshot().recent,
+    broadcast: vi.fn(),
+    broadcastError: vi.fn(),
+    ensureKenAutoSession: async () => ken,
+    loadWorkflowCommandSpecs: async () => [],
+    syncKenAutoModel: vi.fn(async () => {}),
   };
-  return h;
+  const runner = createAutopilotRunner(ctx as unknown as AutopilotRunnerContext);
+  return { ctx, ken, runner };
 }
 
-/** Store the order and fire it the way the sidecar does when GC is idle. */
-async function fire(h: Harness): Promise<MentorOrderResult> {
-  h.orders.set(ORDER);
-  h.api.fireMentorOrderWhenIdle();
-  const deadline = Date.now() + 2000;
-  while (h.ctx.runClaim.active || h.results().length === 0) {
-    if (Date.now() > deadline) throw new Error("the order never settled");
-    await new Promise((r) => setTimeout(r, 5));
-  }
-  expect(h.results()).toHaveLength(1);
-  return h.results()[0]!;
-}
-
-describe("Mentor-ordre against a pending plan (real runner)", () => {
-  it("approves the plan, implements it, reviews the work once → done", async () => {
-    const h = harness({ verdicts: ["ALL_CLEAR", "ALL_CLEAR"] });
-    const result = await fire(h);
-
-    expect(result.outcome).toBe("done");
-    // The plan review got the plan AND the order, read as a wish, not approval.
-    expect(h.reviews).toHaveLength(2);
-    expect(h.reviews[0]).toContain("## Plan under review");
-    expect(h.reviews[0]).toContain("Add the thing");
-    expect(h.reviews[0]).toContain("## The user's order for this review");
-    expect(h.reviews[0]).toContain(`Order:\n${ORDER}`);
-    expect(h.reviews[0]).toContain("not an approval by itself");
-    // The work review knows the plan was approved and is now implemented.
-    expect(h.reviews[1]).not.toContain("## Plan under review");
-    expect(h.reviews[1]).toContain("has now implemented it");
-    expect(h.reviews[1]).toContain(`Order:\n${ORDER}`);
-    // Accepted into a fresh session, then implemented, with no other prompt.
-    expect(h.calls).toEqual({ accepted: 1, newSessions: 1, revisionModes: 0 });
-    expect(h.gcPrompts).toEqual([frameAutopilotInjection(IMPLEMENT)]);
-    expect(h.ctx.pendingPlanPath).toBeNull();
-    expect(h.broadcasts).toContain("autopilot_plan_accepted");
-    expect(h.broadcasts).toContain("session_reset");
-    expect(h.broadcasts).not.toContain("autopilot_error");
-    expect(h.broadcasts).not.toContain("autopilot_capped");
-    expect(h.ctx.autopilotActive).toBe(false);
-  });
-
-  it("a bad plan gets ONE revision prompt (plan mode), then the order stops → prompted", async () => {
-    const h = harness({
-      verdicts: ["PROMPT\nAdd a rollback step before step 2.", "ALL_CLEAR"],
-      // GC revises and resubmits: the plan is pending again afterwards.
-      duringGcPrompt: (_text, hh) => {
-        hh.ctx.pendingPlanPath = "/nonexistent/godik-runner-test/plan-v2.md";
-        hh.ctx.planGeneration++;
-      },
+describe("answerAskWithKen", () => {
+  it("prompts Ken with the question and parses his answer", async () => {
+    const { ctx, ken, runner } = harness(['ANSWER\n{"go":"yes"}']);
+    const reviewing: boolean[] = [];
+    ctx.ensureKenAutoSession = async () => {
+      reviewing.push(ctx.autopilotReviewing);
+      return ken;
+    };
+    expect(await runner.answerAskWithKen(prompt, () => true)).toEqual({
+      kind: "answer",
+      answers: { go: "yes" },
     });
-    const result = await fire(h);
-
-    const body = buildPlanRevisionPrompt("Add a rollback step before step 2.");
-    expect(result).toMatchObject({ outcome: "prompted", body });
-    expect(h.reviews).toHaveLength(1);
-    expect(h.gcPrompts).toEqual([frameAutopilotInjection(body)]);
-    expect(h.calls).toEqual({ accepted: 0, newSessions: 0, revisionModes: 1 });
-    // The resubmitted plan is left for the user, not approved by the order.
-    expect(h.ctx.pendingPlanPath).toBe("/nonexistent/godik-runner-test/plan-v2.md");
+    expect(ken.prompts[0]).toContain("## Question for you");
+    expect(ken.prompts[0]).toContain("add a regression test");
+    expect(reviewing).toEqual([true]);
+    expect(ctx.autopilotReviewing).toBe(false);
   });
 
-  it("approved and implemented, the work review's ONE fix prompt ends it → prompted", async () => {
-    const h = harness({ verdicts: ["ALL_CLEAR", "PROMPT\nAdd the missing test.", "ALL_CLEAR"] });
-    const result = await fire(h);
-    expect(result).toMatchObject({ outcome: "prompted", body: "Add the missing test." });
-    expect(h.reviews).toHaveLength(2);
-    expect(h.gcPrompts).toEqual([
-      frameAutopilotInjection(IMPLEMENT),
-      frameAutopilotInjection("Add the missing test."),
+  it("answers one card at a time and reviews wait for an answer in flight", async () => {
+    const { ctx, ken, runner } = harness([
+      'ANSWER {"go":"yes"}',
+      "HUMAN\nDestructive.",
+      "ALL_CLEAR",
     ]);
-    expect(h.broadcasts).not.toContain("autopilot_capped");
+    const second = { ...prompt, id: "ask-2" };
+    const [a, b, review] = await Promise.all([
+      runner.answerAskWithKen(prompt, () => true),
+      runner.answerAskWithKen(second, () => true),
+      runner.runAutopilotReview("add a regression test"),
+    ]);
+    expect(ken.maxConcurrent).toBe(1);
+    expect(a).toMatchObject({ kind: "answer" });
+    expect(b).toEqual({ kind: "human", reason: "Destructive." });
+    expect(review).toEqual({ kind: "all_clear" });
+    expect(ctx.broadcastError).not.toHaveBeenCalled();
   });
 
-  it("IGNORE on the plan is no approval → held with a Danish reason, nothing implemented", async () => {
-    const h = harness({ verdicts: ["IGNORE"] });
-    const result = await fire(h);
-    expect(result).toEqual({
-      id: result.id,
-      outcome: "held",
-      reason: PLAN_NOT_APPROVED_ORDER_REASON,
-    });
-    expect(h.calls.accepted).toBe(0);
-    expect(h.gcPrompts).toEqual([]);
-    expect(h.ctx.pendingPlanPath).not.toBeNull();
-  });
+  it("skips a card that is no longer pending and applies a model switch afterwards", async () => {
+    const { ctx, ken, runner } = harness(['ANSWER {"go":"no"}']);
+    expect(await runner.answerAskWithKen(prompt, () => false)).toBeNull();
+    expect(ken.prompts).toHaveLength(0);
 
-  it("HUMAN on the plan → held with the reason in Danish framing", async () => {
-    const h = harness({ verdicts: ["HUMAN\nThe plan drops the user table."] });
-    const result = await fire(h);
-    expect(result.outcome).toBe("held");
-    expect(result.reason).toBe(planHumanOrderReason("The plan drops the user table."));
-    expect(result.reason).toContain("kræver din beslutning");
-    expect(h.calls.accepted).toBe(0);
-  });
-
-  it("the user's own Accept during the review wins; the order drops quietly", async () => {
-    const h = harness({
-      verdicts: ["ALL_CLEAR", "ALL_CLEAR"],
-      // POST /plan/accept mid-review: clears the plan and stops the cycle.
-      duringReview: (n, hh) => {
-        if (n !== 0) return;
-        hh.ctx.clearPendingPlan();
-        hh.ctx.autopilotCancelled = true;
-      },
-    });
-    const result = await fire(h);
-    expect(result).toEqual({
-      id: result.id,
-      outcome: "cancelled",
-      reason: PLAN_DECIDED_BY_USER_REASON,
-    });
-    expect(h.reviews).toHaveLength(1);
-    expect(h.calls).toEqual({ accepted: 0, newSessions: 0, revisionModes: 0 });
-    expect(h.gcPrompts).toEqual([]);
-    expect(h.broadcasts).not.toContain("autopilot_plan_accepted");
-    expect(h.broadcasts).not.toContain("autopilot_error");
-  });
-
-  it("the user's Reject (a message superseding the plan) during the review wins too", async () => {
-    const h = harness({
-      verdicts: ["ALL_CLEAR"],
-      // POST /prompt queues the Reject and clears the plan (no cancel flag).
-      duringReview: (_n, hh) => hh.ctx.clearPendingPlan(),
-    });
-    const result = await fire(h);
-    expect(result).toMatchObject({ outcome: "cancelled", reason: PLAN_DECIDED_BY_USER_REASON });
-    expect(h.calls.accepted).toBe(0);
-    expect(h.gcPrompts).toEqual([]);
-  });
-
-  it("Stop during the review cancels the order (no user decision on the plan)", async () => {
-    const h = harness({
-      verdicts: ["ALL_CLEAR"],
-      duringReview: (_n, hh) => {
-        hh.ctx.autopilotCancelled = true;
-      },
-    });
-    const result = await fire(h);
-    expect(result).toEqual({ id: result.id, outcome: "cancelled" });
-    expect(h.calls.accepted).toBe(0);
-    expect(h.gcPrompts).toEqual([]);
-    // The plan is still waiting for the user.
-    expect(h.ctx.pendingPlanPath).not.toBeNull();
+    ctx.ensureKenAutoSession = async () => {
+      ctx.pendingKenAutoModel = { provider: "anthropic", model: "m" };
+      return ken;
+    };
+    await runner.answerAskWithKen(prompt, () => true);
+    expect(ctx.syncKenAutoModel).toHaveBeenCalledWith("anthropic", "m");
   });
 });

@@ -25,7 +25,7 @@ import {
   toOpenAIMessages,
   toGlmReasoningEffort,
   toLocalReasoningEffort,
-  toOpenAIReasoningEffort,
+  effortForRequest,
   toOpenAIToolChoice,
   toOpenAITools,
 } from "./transform.js";
@@ -33,6 +33,7 @@ import { supportsStrictToolSampling } from "../utils/strict-tool-schema.js";
 import { normalizePromptCacheKey } from "./prompt-cache-key.js";
 import { uploadMoonshotVideos } from "./moonshot-video.js";
 import {
+  DEFAULT_REASONING_FIELD,
   getReasoningField,
   readReasoning,
   reasoningFieldKey,
@@ -41,6 +42,7 @@ import {
 import { parseToolArguments } from "../utils/json.js";
 import { getEnvironment } from "../utils/env.js";
 import { PROVIDER_TRANSPORT_TIMEOUT_MS, providerFetch } from "../utils/provider-fetch.js";
+import { localBearerKey } from "../local-api-key.js";
 
 // Kimi K3's declared effort rungs (server-validated; anything else 400s).
 // Official alias mapping from Moonshot's K3 third-party-tools docs:
@@ -115,6 +117,11 @@ export function createClient(options: StreamOptions): OpenAI {
     if (cached) return cached;
   }
 
+  // A keyless local endpoint gets no Authorization header (null drops the SDK's bearer).
+  const omitAuth = options.provider === "local" && localBearerKey(options.apiKey) === undefined;
+  const defaultHeaders = omitAuth
+    ? { ...options.defaultHeaders, Authorization: null }
+    : options.defaultHeaders;
   const client = new OpenAI({
     apiKey: options.apiKey,
     ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
@@ -124,7 +131,7 @@ export function createClient(options: StreamOptions): OpenAI {
     // events). The SDK default of 2 silent retries stacked under it: one 5xx
     // cost up to 3 hidden requests plus SDK sleeps before the loop even saw it.
     maxRetries: 0,
-    ...(options.defaultHeaders ? { defaultHeaders: options.defaultHeaders } : {}),
+    ...(defaultHeaders ? { defaultHeaders } : {}),
   });
 
   if (!options.fetch) {
@@ -157,6 +164,7 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
   // top-level `reasoning_effort`; the managed endpoint keeps the official
   // CLI's nested shape.
   const isLocal = options.provider === "local";
+  const isOpenCode = options.provider === "opencode" || options.provider === "opencode-go";
   // K2.8 Preview (`kimi-for-coding`) shares K3's effort ladder and wire shape.
   const isKimiK3 =
     options.provider === "moonshot" &&
@@ -169,6 +177,8 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
   const k3Effort = options.thinking ? toKimiK3Effort(options.thinking) : undefined;
   const isKimiK27 = options.provider === "moonshot" && options.model.startsWith("kimi-k2.7-code");
   const hasFixedKimiSampling = isKimiK3 || isKimiK27;
+  // GLM-5.3 always thinks: an explicit `disabled` toggle 400s, so "off" omits it.
+  const isGlmAlwaysThinking = options.provider === "glm" && options.model === "glm-5.3";
   const usesThinkingParam =
     options.provider === "deepseek" ||
     options.provider === "glm" ||
@@ -200,7 +210,9 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
     // official CLI: reasoning is preserved only while thinking is enabled).
     thinking: isKimiK27 || !!options.thinking,
     supportsImages: options.supportsImages,
-    reasoningField: getReasoningField(endpointKey),
+    // OpenCode can stream thinking as `reasoning`, but its Kimi backends 400
+    // unless it comes back as `reasoning_content`.
+    reasoningField: isOpenCode ? DEFAULT_REASONING_FIELD : getReasoningField(endpointKey),
   });
 
   // GLM models default to 0.6 temperature when not in thinking mode
@@ -214,7 +226,9 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
     ...(options.maxTokens
       ? options.provider === "deepseek" ||
         options.provider === "glm" ||
-        options.provider === "moonshot"
+        options.provider === "moonshot" ||
+        // OpenCode's gateway reads only max_tokens and ignores the newer name.
+        isOpenCode
         ? { max_tokens: options.maxTokens }
         : { max_completion_tokens: options.maxTokens }
       : {}),
@@ -224,7 +238,13 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
     ...(options.topP != null && !hasFixedKimiSampling ? { top_p: options.topP } : {}),
     ...(options.stop ? { stop: options.stop } : {}),
     ...(options.thinking && !usesThinkingParam && !isKimiK3 && !isKimiK27 && !isLocal
-      ? { reasoning_effort: toOpenAIReasoningEffort(options.thinking, options.model) }
+      ? {
+          reasoning_effort: effortForRequest(
+            options.thinking,
+            options.model,
+            options.thinkingLevels,
+          ),
+        }
       : {}),
     ...(options.tools?.length
       ? {
@@ -329,11 +349,13 @@ async function* runStream(options: StreamOptions): AsyncGenerator<StreamEvent, S
               ? "high"
               : "max";
       } else if (options.provider === "glm") {
-        (params as unknown as Record<string, unknown>).reasoning_effort = toGlmReasoningEffort(
-          options.thinking,
-        );
+        // A model with declared rungs (GLM-5.3: low/high/max) snaps down to one.
+        (params as unknown as Record<string, unknown>).reasoning_effort = options.thinkingLevels
+          ?.length
+          ? effortForRequest(options.thinking, options.model, options.thinkingLevels)
+          : toGlmReasoningEffort(options.thinking);
       }
-    } else {
+    } else if (!isGlmAlwaysThinking) {
       // The providers/models routed through this block support explicit disabled.
       // MiMo is an always-on reasoning model — without { type: "disabled" } it
       // returns reasoning_content and may produce thinking-only responses with

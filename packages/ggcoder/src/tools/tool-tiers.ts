@@ -31,11 +31,15 @@ export const CORE_TOOL_NAMES: readonly string[] = [
   "grep",
   "skill",
   "tool_search",
+  // Under the one-in-five rule (1% of sessions), but as an on-demand line it
+  // was almost never reached even when a request needed a plan. The steering
+  // line in prompt-hints.ts says when to use it.
+  "enter_plan",
 ];
 
 /**
  * Built-ins that live in the catalog as index lines until `tool_search` is
- * called. Each one is either rare (image generation, screenshots, the
+ * called. Each one is either rare (image generation, the browser, the
  * debugger, package source resolution) or only reachable after another tool has already run
  * (the child-agent control cluster follows `spawn_agent`).
  *
@@ -82,7 +86,6 @@ export const DEFERRED_TOOL_NAMES: readonly string[] = [
   "web_fetch",
   "task_send",
   "spawn_agent",
-  "enter_plan",
   "exit_plan",
   "web_search",
   "steroids",
@@ -90,7 +93,7 @@ export const DEFERRED_TOOL_NAMES: readonly string[] = [
   "ui_registry",
   "ui_adopt",
   "source_path",
-  "screenshot",
+  "browser",
   "debug",
   "generate_image",
   "tasks",

@@ -8,6 +8,7 @@ import type {
 import { STEERING_PREFIX, isNotificationText } from "./steering.js";
 import { matchPromptCommand } from "./prompt-command-expansion.js";
 import { autopilotPreambleOf } from "./autopilot-cycle.js";
+import { splitLivePreviewPrompt } from "./live-preview.js";
 
 export type HistoryMessageVisibility = "transcript" | "hidden" | "summary";
 
@@ -328,13 +329,50 @@ const ATTACHMENT_NOTE_PATTERNS = [
   /^\[Image saved at .+\]$/s,
   /^The user attached a video at .+/s,
   /^\[User attached a video file .+\]$/s,
+  /^\[User attached a file ".+" but it could not be saved, so it can't be opened\.\]$/s,
 ];
+
+/** A non-image attachment shown as a chip in the user bubble. */
+export interface RestoredAttachment {
+  kind: "file" | "video";
+  name: string;
+}
+
+// prepareAttachments saves uploads as `<base36 timestamp>-<sanitized name>`.
+function uploadDisplayName(filePath: string): string {
+  const base = filePath.split(/[\\/]/).pop() ?? filePath;
+  return base.replace(/^[0-9a-z]+-/, "") || base;
+}
+
+/** The chips a single text part implies: its attached-files block, a video
+ *  note's saved path, or an unsaved-file note's name. */
+function attachmentsInText(text: string): RestoredAttachment[] {
+  const video =
+    /^(?:The user attached a video at |\[User attached a video file at )(.+?)\. You (?:CAN|cannot) /s.exec(
+      text,
+    );
+  if (video) return [{ kind: "video", name: uploadDisplayName(video[1]!) }];
+  const unsaved = /^\[User attached a file "(.+)" but it could not be saved/s.exec(text);
+  if (unsaved) return [{ kind: "file", name: unsaved[1]! }];
+  const idx = text.startsWith(ATTACHED_FILES_HEADER)
+    ? 0
+    : text.indexOf(`\n\n${ATTACHED_FILES_HEADER}`);
+  if (idx === -1) return [];
+  const out: RestoredAttachment[] = [];
+  for (const line of text.slice(idx).split("\n")) {
+    const m = /^- (.+) \(saved at .+\)$/.exec(line);
+    if (m) out.push({ kind: "file", name: m[1]! });
+  }
+  return out;
+}
 
 export interface RestoredUserRow {
   /** The typed text as the live bubble showed it. */
   text: string;
   /** Attached image data URLs. */
   images: string[];
+  /** Attached files and videos, by name. */
+  attachments: RestoredAttachment[];
   /** True when the message carried a video the model could NOT watch natively
    *  (live showed an info row after the bubble). */
   videoWarning: boolean;
@@ -389,6 +427,14 @@ function stripAttachedFilesBlock(text: string): string {
   return idx === -1 ? text : text.slice(0, idx);
 }
 
+/** A live-preview message shows the user's words, with the picked element as a chip. */
+function withLivePreview(text: string, attachments: RestoredAttachment[]): string {
+  const preview = splitLivePreviewPrompt(text);
+  if (!preview) return text;
+  if (preview.chip) attachments.push({ kind: "file", name: preview.chip });
+  return preview.text;
+}
+
 /** Rebuild the live user bubble from a persisted user message's content. */
 export function restoreUserRow(
   content: Message["content"],
@@ -397,9 +443,15 @@ export function restoreUserRow(
   if (typeof content === "string") {
     const unsteered = stripSteering(content);
     const legacy = !provenance;
+    const attachments = attachmentsInText(unsteered);
+    const text = withLivePreview(
+      stripAttachedFilesBlock(legacy ? stripAutopilotPreamble(unsteered) : unsteered).trim(),
+      attachments,
+    );
     return {
-      text: stripAttachedFilesBlock(legacy ? stripAutopilotPreamble(unsteered) : unsteered).trim(),
+      text,
       images: [],
+      attachments,
       videoWarning: false,
       autopilotInjected:
         provenance?.kind === "automation" || (legacy && hasAutopilotPreamble(unsteered)),
@@ -407,6 +459,7 @@ export function restoreUserRow(
     };
   }
   const images: string[] = [];
+  const attachments: RestoredAttachment[] = [];
   const textParts: string[] = [];
   let videoWarning = false;
   let autopilotInjected = provenance?.kind === "automation";
@@ -423,13 +476,15 @@ export function restoreUserRow(
     if (legacy && hasAutopilotPreamble(unsteered)) autopilotInjected = true;
     const stripped = legacy ? stripAutopilotPreamble(unsteered) : unsteered;
     if (stripped.startsWith("[User attached a video file")) videoWarning = true;
+    attachments.push(...attachmentsInText(stripped));
     if (ATTACHMENT_NOTE_PATTERNS.some((re) => re.test(stripped))) continue;
     const cleaned = stripAttachedFilesBlock(stripped);
     if (cleaned.trim()) textParts.push(cleaned);
   }
   return {
-    text: textParts.join("\n\n").trim(),
+    text: withLivePreview(textParts.join("\n\n").trim(), attachments),
     images,
+    attachments,
     videoWarning,
     autopilotInjected,
     notification,
@@ -485,7 +540,8 @@ export function resolveRestoredCommand(
  * never persisted — on resume this text is the only source, and without a
  * path a restored image isn't clickable. Formats (paths may contain spaces):
  *   read:           "Read image file <path> [<mediaType>]..."
- *   screenshot:     "Captured <url> → <path> [<mediaType>] (...)"
+ *   screenshot:     "Captured <url> → <path> [<mediaType>] (...)" (retired tool)
+ *   browser:        "Screenshots → <path>, <path>"
  *   generate_image: "Generated image → <path>"
  *                   "Generated N images → <path>, <path>" (first = primary;
  *                   only the primary's pixels are persisted)
@@ -495,6 +551,8 @@ export function extractToolImagePaths(text: string): string[] {
   if (read?.[1]) return [read[1]];
   const captured = /^Captured .* → (.+?) \[[^\]\s]+\]/.exec(text);
   if (captured?.[1]) return [captured[1]];
+  const browser = /^Screenshots → (.+)$/.exec(text.trim());
+  if (browser?.[1]) return browser[1].split(", ").filter((p) => p.length > 0);
   const trimmed = text.trim();
   const single = /^Generated image → (.+)$/.exec(trimmed);
   if (single?.[1]) return [single[1]];

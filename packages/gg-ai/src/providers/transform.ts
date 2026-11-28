@@ -20,6 +20,7 @@ import { resolveToolSchema, zodToJsonSchema } from "../utils/zod-to-json-schema.
 import { makeStrictToolSchema, UnsupportedStrictSchemaError } from "../utils/strict-tool-schema.js";
 import { DEFAULT_REASONING_FIELD } from "./reasoning-field.js";
 import { opensTurn } from "../utils/turn-continuation.js";
+import { isCacheAnchor } from "../utils/cache-anchor.js";
 
 // ── Shared helpers ─────────────────────────────────────────
 
@@ -476,8 +477,8 @@ function isDefaultOrHost(baseUrl: string | undefined, host: string): boolean {
 
 /**
  * Pick the tool-name rule for the transport a request will actually use. Mirrors
- * the routing in `stream.ts`: `openai` with an `accountId` is the Codex
- * (Responses) endpoint, MiniMax rides the Anthropic transport but is a third
+ * the routing in `stream.ts`: `openai` itself (the ChatGPT plan or an API key)
+ * is the Responses API, MiniMax rides the Anthropic transport but is a third
  * party, and an `openai` pointed at a custom baseUrl is an unknown compatible
  * server.
  */
@@ -491,7 +492,7 @@ export function toolCallNameRuleFor(
     case "openai":
       if (options?.accountId) return TOOL_CALL_NAME_RULES["openai-responses"];
       return isDefaultOrHost(options?.baseUrl, "api.openai.com")
-        ? TOOL_CALL_NAME_RULES["openai-chat"]
+        ? TOOL_CALL_NAME_RULES["openai-responses"]
         : TOOL_CALL_NAME_RULES.generic;
     case "gemini":
       return TOOL_CALL_NAME_RULES.gemini;
@@ -844,8 +845,13 @@ export function usesDeferredToolLoading(options: {
     const firstParty = !options.baseUrl || options.baseUrl.includes("api.anthropic.com");
     return firstParty && supportsAnthropicDeferredTools(options.model);
   }
-  if (options.provider === "openai" && options.accountId) {
-    return supportsResponsesToolSearch(options.model);
+  // OpenAI API keys only: the ChatGPT plan route (accountId) rejects
+  // `tool_search`, so promoted tools are appended to `tools` there instead.
+  if (options.provider === "openai" && !options.accountId) {
+    return (
+      isDefaultOrHost(options.baseUrl, "api.openai.com") &&
+      supportsResponsesToolSearch(options.model)
+    );
   }
   return false;
 }
@@ -905,29 +911,6 @@ function toAnthropicToolResultContent(
   });
 }
 
-/** Stands in for an image or video block inside an error tool_result. */
-export const ERROR_RESULT_MEDIA_PLACEHOLDER = "[image omitted: error result]";
-
-/**
- * The one chokepoint for tool_result content sent to Anthropic. The API 400s
- * with "tool_result: all content must be type `text` if `is_error` is true",
- * and every later request repeats the poisoned block. So an error result is
- * sent as text only: text kept, each image/video block replaced by
- * {@link ERROR_RESULT_MEDIA_PLACEHOLDER}, collapsed to one string. Applied on
- * every request, so it also heals session histories saved before the fix.
- */
-function toAnthropicToolResultContentFor(result: {
-  content: ToolResultContent;
-  isError?: boolean;
-}): string | AnthropicToolResultBlock[] {
-  if (!result.isError || typeof result.content === "string") {
-    return toAnthropicToolResultContent(result.content);
-  }
-  return result.content
-    .map((block) => (block.type === "text" ? block.text : ERROR_RESULT_MEDIA_PLACEHOLDER))
-    .join("\n");
-}
-
 /**
  * Anthropic requires tool_use IDs to match `^[a-zA-Z0-9_-]+$`. Codex tool IDs
  * are composite (`callId|itemId`) and other providers may include dots/colons.
@@ -963,6 +946,8 @@ export function toAnthropicMessages(
   const out: Anthropic.MessageParam[] = [];
   // `out` indices of real user messages (not tool results), for cache anchors.
   const userTurnIdx: number[] = [];
+  // `out` index of the latest host cache-anchor hint (see Message.cacheAnchor).
+  let anchorHintIdx: number | undefined;
   const idMap = new Map<string, string>();
   const keepFallbackBlocks = options?.fallbackBlocks === true;
   // Client tool calls dropped by the fallback replay rules; their results go too.
@@ -1002,6 +987,7 @@ export function toAnthropicMessages(
       }
       // A notice is not a turn opener for the 1-h cache anchors either.
       if (opensTurn(msg)) userTurnIdx.push(out.length);
+      if (isCacheAnchor(msg)) anchorHintIdx = out.length;
       out.push({
         role: "user",
         content:
@@ -1081,15 +1067,33 @@ export function toAnthropicMessages(
             )
           : [];
         if (refs.length === 0) {
+          const content = toAnthropicToolResultContent(result.content);
+          if (
+            result.isError &&
+            typeof content !== "string" &&
+            content.some((part) => part.type !== "text")
+          ) {
+            // An is_error tool_result must be text-only (API 400), so its media
+            // follows the tool_result blocks as ordinary user content.
+            const text = content.filter((part) => part.type === "text" && part.text !== "");
+            trailing.push({ type: "text", text: `Attachments from tool call ${toolUseId}:` });
+            for (const part of content) if (part.type !== "text") trailing.push(part);
+            return {
+              type: "tool_result" as const,
+              tool_use_id: toolUseId,
+              content: text.length > 0 ? text : "Tool call failed; its attachments follow.",
+              is_error: true,
+            };
+          }
           return {
             type: "tool_result" as const,
             tool_use_id: toolUseId,
-            content: toAnthropicToolResultContentFor(result),
+            content,
             is_error: result.isError,
           };
         }
         for (const name of refs) referencedTools.add(name);
-        const original = toAnthropicToolResultContentFor(result);
+        const original = toAnthropicToolResultContent(result.content);
         const parts = typeof original === "string" ? [{ type: "text", text: original }] : original;
         const first = parts.findIndex((part) => part.type === "text" && part.text !== "");
         // GODIK CODER: an error result that loads a tool (a deferred tool
@@ -1115,9 +1119,11 @@ export function toAnthropicMessages(
           type: "tool_result" as const,
           tool_use_id: toolUseId,
           content: refs.map((name) => ({ type: "tool_reference" as const, tool_name: name })),
-          ...(result.isError ? {} : { is_error: result.isError }),
+          // tool_reference isn't text, so is_error would 400; the error text trails.
+          is_error: undefined,
         };
       });
+      if (isCacheAnchor(msg)) anchorHintIdx = out.length;
       out.push({
         role: "user",
         // Cast covers the video and tool_reference blocks, which aren't in this
@@ -1143,6 +1149,23 @@ export function toAnthropicMessages(
   //    growing loop at the 5-min default, which the next request reads within
   //    seconds. Anthropic requires 1-h breakpoints before 5-min ones; this order
   //    holds. With tools and system that is at most 4 breakpoints, the API cap.
+  //
+  // A host cache-anchor hint (Message.cacheAnchor) newer than the turn's opening
+  // message marks a point inside the run that will not change again. On a
+  // 5-min route a tool-loop request adds a breakpoint there (the 4th, next to
+  // system, tools and tail), so a later history edit after it (pruning old tool
+  // output) re-sends only what follows it instead of everything after the last
+  // entry the tail's ~20-block lookback finds. All breakpoints share one TTL, so
+  // the hint's entry is created from the previous request's tail, which is read
+  // anyway; the hint never adds a write. Never on a turn-opening request:
+  // settling the previous turn strips its thinking, which changes everything
+  // after that turn's opening message.
+  //
+  // Not on a 1-h route: there the hint would have to replace the turn's 1-h
+  // opening anchor (cap of 4) and be a 1-h breakpoint, which never reads the
+  // 5-min tail entries (see below). It would then either cost a fresh 1-h write
+  // of the run or not exist when the next prune needs it, and the opening
+  // anchor the next turn reads would stop being refreshed.
   if (cacheControl && out.length > 0) {
     let tail = out.length - 1;
     while (tail >= 0 && out[tail]?.role !== "user") tail--;
@@ -1155,16 +1178,23 @@ export function toAnthropicMessages(
           markAnthropicCacheBreakpoint(out, tail, cacheControl);
         } else {
           if (anchor !== undefined) markAnthropicCacheBreakpoint(out, anchor, cacheControl);
-          // Long runs advance the 1-h anchor onto the tail: once the run has
-          // called a blocking/wait tool or gone LONG_RUN_ROUNDS tool rounds
-          // (~4+ min), a later >5-min wait would otherwise expire the 5-min
-          // tail and re-write the whole loop. Only the new tokens of each
-          // request are written, so this costs 2x instead of 1.25x on the
-          // increment, versus a full re-write after any gap.
-          const longRun = isLongToolRun(messages, trajectoryStartIdx);
-          markAnthropicCacheBreakpoint(out, tail, longRun ? cacheControl : { type: "ephemeral" });
+          // A 1-h breakpoint never reads a 5-min entry, so switching the tail's
+          // TTL mid-run re-writes the whole loop (measured live: the read fell
+          // back to the turn anchor). Switch only for a blocking/wait tool,
+          // whose wait would likely expire a 5-min tail anyway; an ordinary
+          // tool loop keeps its 5-min tail however long it runs.
+          const blocking = calledBlockingTool(messages, trajectoryStartIdx);
+          markAnthropicCacheBreakpoint(out, tail, blocking ? cacheControl : { type: "ephemeral" });
         }
       } else {
+        const opening = userTurnIdx.at(-1);
+        if (
+          anchorHintIdx !== undefined &&
+          anchorHintIdx < tail &&
+          (opening === undefined || anchorHintIdx > opening)
+        ) {
+          markAnthropicCacheBreakpoint(out, anchorHintIdx, cacheControl);
+        }
         markAnthropicCacheBreakpoint(out, tail, cacheControl);
       }
     }
@@ -1205,22 +1235,17 @@ export const BLOCKING_TOOL_NAMES: ReadonlySet<string> = new Set([
   "subagent",
   "ask_user",
 ]);
-/** Tool rounds after which a run counts as long (about 4 minutes of tool work). */
-export const LONG_RUN_ROUNDS = 6;
-
-/** True once the active run called a blocking tool or reached LONG_RUN_ROUNDS rounds. */
-export function isLongToolRun(messages: readonly Message[], trajectoryStartIdx: number): boolean {
-  let rounds = 0;
+/** True once the active run has called a blocking tool. */
+export function calledBlockingTool(
+  messages: readonly Message[],
+  trajectoryStartIdx: number,
+): boolean {
   for (let i = Math.max(0, trajectoryStartIdx + 1); i < messages.length; i++) {
     const m = messages[i];
     if (m?.role !== "assistant" || typeof m.content === "string") continue;
-    let called = false;
     for (const part of m.content) {
-      if (part.type !== "tool_call") continue;
-      called = true;
-      if (BLOCKING_TOOL_NAMES.has(part.name)) return true;
+      if (part.type === "tool_call" && BLOCKING_TOOL_NAMES.has(part.name)) return true;
     }
-    if (called && ++rounds >= LONG_RUN_ROUNDS) return true;
   }
   return false;
 }
@@ -1326,6 +1351,15 @@ export function toAnthropicThinking(
   maxTokens: number;
   outputConfig?: { effort: string };
 } {
+  if (model.startsWith("MiniMax-M3.1")) {
+    // MiniMax's own wire shape: adaptive thinking (it rejects `disabled`) with
+    // low/medium/high/xhigh/max effort. No `display` — that's Anthropic-only.
+    return {
+      thinking: { type: "adaptive" },
+      maxTokens,
+      outputConfig: { effort: level === "ultra" ? "max" : level },
+    };
+  }
   if (isAdaptiveThinkingModel(model)) {
     // Adaptive thinking — model decides when/how much to think.
     // budget_tokens is deprecated on Opus 5.x / 4.8 / 4.7 / 4.6 and Sonnet 5.
@@ -1680,7 +1714,7 @@ export function toGlmReasoningEffort(
 }
 
 /**
- * Codex Ultra is a local delegation preset. Astra/Sol declare xhigh as their
+ * Codex Ultra is a local delegation preset. Astra/Sol/Terra declare xhigh as their
  * multi_agent_reasoning_effort; older catalogs without that override use max.
  * Source: openai/codex 4c9f42f4, models-manager/models.json and
  * protocol/src/openai_models/reasoning_effort.rs.
@@ -1690,7 +1724,32 @@ export function toCodexReasoningEffort(
   model: string,
 ): Exclude<ThinkingLevel, "ultra"> {
   if (level !== "ultra") return level;
-  return model === "gpt-6-astra" || model === "gpt-6.1-sol" ? "xhigh" : "max";
+  return model === "gpt-6.2-astra" || model === "gpt-6.2-sol" || model === "gpt-6.1-terra"
+    ? "xhigh"
+    : "max";
+}
+
+const DECLARED_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
+type DeclaredEffort = (typeof DECLARED_EFFORT_ORDER)[number];
+
+/**
+ * The `reasoning_effort` to send. When the endpoint declared its own ladder
+ * (a synced gateway catalog), send the chosen rung as-is (so `max` stays
+ * `max`), or the nearest declared rung at or below it; otherwise clamp as usual.
+ */
+export function effortForRequest(
+  level: ThinkingLevel,
+  model: string,
+  declared?: readonly ThinkingLevel[],
+): DeclaredEffort {
+  const rungs = DECLARED_EFFORT_ORDER.filter((rung) => declared?.includes(rung));
+  if (rungs.length === 0) return toOpenAIReasoningEffort(level, model);
+  const wanted =
+    level === "ultra"
+      ? DECLARED_EFFORT_ORDER.length - 1
+      : DECLARED_EFFORT_ORDER.indexOf(level as DeclaredEffort);
+  const atOrBelow = rungs.filter((rung) => DECLARED_EFFORT_ORDER.indexOf(rung) <= wanted);
+  return atOrBelow[atOrBelow.length - 1] ?? rungs[0]!;
 }
 
 export function toOpenAIReasoningEffort(

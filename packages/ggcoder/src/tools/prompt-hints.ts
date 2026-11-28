@@ -22,7 +22,9 @@ export const TOOL_PROMPT_HINTS: Record<string, string> = {
   web_fetch: "Fetch URLs/PDFs.",
   task_output: "Process output.",
   task_stop: "Stop a process.",
-  screenshot: "Screenshot/click UI.",
+  // Names the cues a request gives ("test", "click", "screenshot") so tool_search finds it.
+  browser:
+    "Real browser: test a web app by script (open, click, fill, check, screenshot) with console and network errors reported.",
   debug: "Node debugger.",
   send_message: "Steer a child.",
   followup_task: "Re-task a child.",
@@ -33,13 +35,13 @@ export const TOOL_PROMPT_HINTS: Record<string, string> = {
     "Read/record project checks with evidence and scope; re-record an item after fixing it. No unasked audits.",
   tasks: "Task list; only if asked.",
   ask_user: "Ask the user via clickable options; mark your pick `recommended`.",
-  enter_plan: "Plan mode.",
   exit_plan: "Submit a plan.",
   subagent: "Blocking child agent.",
   skill: "Load a named skill's instructions.",
   tool_search: "Load on-demand and integration tools by capability.",
-  generate_image: "Images; only if asked.",
-  steroids: "Real-repo examples.",
+  generate_image:
+    "Make images and animated GIFs (OpenAI); use it, not code, when asked for a picture or GIF.",
+  steroids: "Current open-source code, when it may be newer than your training.",
   mcp_add:
     "Add an MCP server. On \"connect to X mcp\": get X's official `claude mcp add` line from X's own docs (web_search/web_fetch), then call this.",
 };
@@ -53,6 +55,8 @@ export const TOOL_PROMPT_HINTS: Record<string, string> = {
  */
 export const TOOL_STEERING_CLAUSES: ReadonlyArray<{
   needs: readonly string[];
+  /** Skip the clause when any of these tools is active. */
+  without?: readonly string[];
   /** Render only when changes go through one POSIX `bash` command (true) or not (false). */
   oneCommandChanges?: boolean;
   text: string;
@@ -80,7 +84,20 @@ export const TOOL_STEERING_CLAUSES: ReadonlyArray<{
     text: "To orient, combine `ls`/`find`/`rg`/`cat` in one `bash` call.",
   },
   {
+    // A fact, not a rule: the model can't see how calls execute. Told only to
+    // batch "reads/searches", race lanes made one steroids call per reply and
+    // packed reads into bash loops instead (agent-race, 2026-11-03).
+    needs: ["bash"],
+    text: "Calls in one reply run in parallel, except shell commands and edits (run in listed order); batch independent work.",
+  },
+  {
+    // Planning costs a review round-trip, so it is for work that needs it.
+    needs: ["enter_plan"],
+    text: "Call `enter_plan` first only when the request needs research and careful step-by-step work (several files, real risk, or an unclear approach). Go straight to work on small or clear changes; planning slows them down. Never while the user is still asking or discussing.",
+  },
+  {
     needs: ["read", "grep"],
+    without: ["bash"],
     text: "Batch independent reads/searches in one turn; they run in parallel.",
   },
 ];
@@ -103,6 +120,7 @@ export function buildToolSteering(activeTools: readonly string[], posixShell = t
   return TOOL_STEERING_CLAUSES.filter(
     (c) =>
       c.needs.every((n) => active.has(n)) &&
+      !(c.without ?? []).some((n) => active.has(n)) &&
       (c.oneCommandChanges === undefined || c.oneCommandChanges === oneCommand),
   )
     .map((c) => c.text)
@@ -120,6 +138,7 @@ export function buildToolSteering(activeTools: readonly string[], posixShell = t
 export const BUILTIN_TOOL_NAMES: readonly string[] = [
   "ask_user",
   "bash",
+  "browser",
   "checklist",
   "debug",
   "edit",
@@ -134,7 +153,6 @@ export const BUILTIN_TOOL_NAMES: readonly string[] = [
   "ls",
   "mcp_add",
   "read",
-  "screenshot",
   "send_message",
   "skill",
   "source_path",
