@@ -22,6 +22,11 @@ const AUDIO_EXTENSIONS: Readonly<Record<string, string>> = {
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
+/** Languages dictation may come back in; Groq names the detected one ("Danish"). */
+const ALLOWED_LANGUAGES = new Set(["danish", "english", "da", "en"]);
+/** What a recording detected as any other language is re-transcribed as. */
+export const FALLBACK_LANGUAGE = "da";
+
 export const NO_KEY_MESSAGE =
   'Dictation needs a Groq API key. Save it in ~/.gg/groq.json as {"apiKey": "gsk_…"} or set GROQ_API_KEY.';
 
@@ -76,7 +81,10 @@ function baseMimeType(mimeType: string): string {
 
 const DAMAGED = "The recording was empty or damaged. Try again.";
 
-/** Transcribe one recording. Language is auto-detected (mixed Danish/English works). */
+/**
+ * Transcribe one recording as Danish, English or a mix: Whisper auto-detects, and
+ * anything detected as another language (Norwegian, Swedish…) is redone as Danish.
+ */
 export async function transcribeDictation(
   input: { audio: unknown; mimeType: unknown },
   deps: TranscribeDeps = {},
@@ -94,11 +102,34 @@ export async function transcribeDictation(
   const key = await (deps.loadKey ?? loadGroqApiKey)();
   if (!key) return { ok: false, status: 400, error: NO_KEY_MESSAGE };
 
+  const file = new Blob([bytes], { type });
+  const filename = `dictation.${extension}`;
+  const first = await requestTranscript(file, filename, key, undefined, deps);
+  if (!first.ok || first.language === null || ALLOWED_LANGUAGES.has(first.language)) {
+    return first.ok ? { ok: true, text: first.text } : first;
+  }
+  log("INFO", "dictation", "re-transcribing as Danish", { detected: first.language });
+  const retry = await requestTranscript(file, filename, key, FALLBACK_LANGUAGE, deps);
+  return retry.ok ? { ok: true, text: retry.text } : retry;
+}
+
+type GroqTranscript =
+  | { ok: true; text: string; language: string | null }
+  | { ok: false; status: number; error: string };
+
+async function requestTranscript(
+  file: Blob,
+  filename: string,
+  key: string,
+  language: string | undefined,
+  deps: TranscribeDeps,
+): Promise<GroqTranscript> {
   const form = new FormData();
-  form.append("file", new Blob([bytes], { type }), `dictation.${extension}`);
+  form.append("file", file, filename);
   form.append("model", DICTATION_MODEL);
-  form.append("response_format", "json");
+  form.append("response_format", "verbose_json");
   form.append("temperature", "0");
+  if (language) form.append("language", language);
 
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
@@ -139,5 +170,7 @@ export async function transcribeDictation(
     log("WARN", "dictation", "groq returned an unexpected body", { status: res.status });
     return { ok: false, status: 502, error: "Groq sent back an unreadable transcript. Try again." };
   }
-  return { ok: true, text: data.text.trim() };
+  const detected =
+    "language" in data && typeof data.language === "string" ? data.language.trim() : "";
+  return { ok: true, text: data.text.trim(), language: detected ? detected.toLowerCase() : null };
 }

@@ -34,6 +34,7 @@ describe("POST /dictation/transcribe", () => {
     expect(form).toBeInstanceOf(FormData);
     if (!(form instanceof FormData)) return;
     expect(form.get("model")).toBe(DICTATION_MODEL);
+    expect(form.get("response_format")).toBe("verbose_json");
     expect(form.has("language")).toBe(false);
     const file = form.get("file");
     expect(file).toBeInstanceOf(File);
@@ -49,6 +50,29 @@ describe("POST /dictation/transcribe", () => {
     const form = fetch.mock.calls[0]?.[1]?.body;
     const file = form instanceof FormData ? form.get("file") : null;
     expect(file instanceof File ? file.name : null).toBe("dictation.mp4");
+  });
+
+  it.each(["Danish", "English"])("keeps a recording detected as %s in one call", async (lang) => {
+    const fetch = groq(200, { text: "Kør the tests", language: lang });
+    const out = await handleTranscribeBody(body(), { fetch, loadKey });
+    expect(out).toEqual({ status: 200, body: { text: "Kør the tests" } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("redoes a recording detected as another language as Danish", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ text: "Hei, kjøre testene igjen", language: "Norwegian" }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ text: " Hej, køre testene igen ", language: "Danish" }),
+      );
+    const out = await handleTranscribeBody(body(), { fetch, loadKey });
+    expect(out).toEqual({ status: 200, body: { text: "Hej, køre testene igen" } });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const retry = fetch.mock.calls[1]?.[1]?.body;
+    expect(retry instanceof FormData ? retry.get("language") : null).toBe("da");
   });
 
   it.each([
