@@ -5,6 +5,7 @@ import type http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionContext, SseClient } from "../session-types.js";
+import { APP_NAME } from "../../core/brand.js";
 import { detectDevUrl, type DetectOptions } from "./dev-url.js";
 import { createFrameServer, type FrameServer, type FrameTab } from "./frame-server.js";
 import { createPreviewProxy, defaultDownPage, type PreviewProxy } from "./proxy.js";
@@ -217,7 +218,7 @@ export function createLivePreviewManager(deps: LivePreviewManagerDeps): LivePrev
     id: string,
   ): Promise<FrameTab | { status: number; error: string }> {
     if (!current(p)) {
-      return { status: 503, error: "Live preview has stopped. Start it again from GG Coder." };
+      return { status: 503, error: `Live preview has stopped. Start it again from ${APP_NAME}.` };
     }
     let pending = p.tabs.get(id);
     // No await until the new tab is in the map: a tab's parallel first requests share it.
@@ -242,7 +243,7 @@ export function createLivePreviewManager(deps: LivePreviewManagerDeps): LivePrev
     }
     const tab = await pending;
     if (!current(p)) {
-      return { status: 503, error: "Live preview has stopped. Start it again from GG Coder." };
+      return { status: 503, error: `Live preview has stopped. Start it again from ${APP_NAME}.` };
     }
     tab.usedAt = Date.now();
     return {
