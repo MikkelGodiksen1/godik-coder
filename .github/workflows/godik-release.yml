@@ -27,7 +27,9 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14 # Apple Silicon (arm64)
+    # Apple Silicon (arm64). GitHub retired macos-14; Ken's release.yml and the
+    # ci.yml app job build on macos-latest too.
+    runs-on: macos-latest
     timeout-minutes: 60
     permissions:
       contents: write
@@ -53,7 +55,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.x
+          node-version: 24.x
           cache: pnpm
 
       - name: Install Rust stable
