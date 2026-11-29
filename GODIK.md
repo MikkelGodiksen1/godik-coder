@@ -164,6 +164,12 @@ about World stay in `changelog.ts`, like every other upstream note.
   `on:`, which the gate needs. Keep it when merging. If Ken renames or removes
   CI jobs, the gate blocks until `REQUIRED` in `godik-gate-decide.mjs` is
   updated.
+- The fork's own CI files copy facts from Ken's and never conflict in a
+  merge, so they drift silently: the job names in `REQUIRED`/`MACOS_TEST`
+  (they carry the Node version of Ken's test matrix), and the Node version
+  and macOS runner in `godik-release.yml` and `godik-sync.yml`. v0.121.2
+  moved CI to Node 24 and `release.yml` off the retired `macos-14`; the gate
+  blocked that release until these files followed.
 - Ken's `release.yml` only fires on `v*` tags; this fork only creates
   `godik-v*`, so it never runs here.
 - Local: `./sync-upstream` merges `upstream/main`; `./godik-update` syncs,
@@ -199,6 +205,11 @@ cd ~/godik-sync && git merge v<x.y.z>`.
    repo path contains a space, and `sandbox.test.ts` ("refuses a tool cache
    repointed at the SSH keys") when the checkout lives under `/tmp`. Anything
    else is real.
+   If the merge changed Ken's workflows
+   (`git diff ORIG_HEAD -- .github/workflows/ci.yml .github/workflows/release.yml`),
+   carry his job names, Node version and runner images over to
+   `godik-gate-decide.mjs`, `godik-release.yml` and `godik-sync.yml`, then run
+   `node --test .github/ci/godik-gate-decide.test.mjs` (CI doesn't run it).
 6. Fast-forward main to the merge, push, and let CI (`ci.yml`) go green. Then
    run godik-sync (`gh workflow run godik-sync.yml -f upstream_tag=v<x.y.z>`):
    it runs CI on main's HEAD itself before tagging and releasing. Tag

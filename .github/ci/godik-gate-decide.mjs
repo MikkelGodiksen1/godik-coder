@@ -13,13 +13,13 @@ import { fileURLToPath } from "node:url";
 
 export const CI_PREFIX = "ci / ";
 export const REQUIRED = [
-  "ubuntu-latest · node 22.x",
-  "windows-latest · node 22.x",
+  "ubuntu-latest · node 24.x",
+  "windows-latest · node 24.x",
   "app · ubuntu-latest",
   "app · macos-latest",
   "app · windows-latest",
 ];
-export const MACOS_TEST = "macos-latest · node 22.x";
+export const MACOS_TEST = "macos-latest · node 24.x";
 
 function isNoRunnerCancel(job) {
   return (
