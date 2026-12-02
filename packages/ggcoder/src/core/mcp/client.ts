@@ -309,7 +309,8 @@ export class MCPClientManager {
       if (this.disposing) return;
       if (name !== undefined && name !== pending) continue;
       if (this.authRetrying.has(pending)) continue;
-      if (!(await this.oauthStore.hasTokens(pending))) continue;
+      // Unreadable sign-ins: stay waiting; the next change tries again.
+      if (!(await this.oauthStore.hasTokens(pending).catch(() => false))) continue;
       this.authRetrying.add(pending);
       try {
         log("INFO", "mcp", `MCP OAuth tokens changed for "${pending}", reconnecting`);
@@ -711,10 +712,7 @@ export class MCPClientManager {
       return { ok: false, toolCount: 0, error: "Login is only supported for HTTP MCP servers." };
     }
     const url = new URL(config.url);
-    const store = new McpOAuthStore();
-    // Fresh PKCE/state for this attempt so a previous half-finished login can't
-    // poison the exchange.
-    await store.patch(config.name, { codeVerifier: undefined, state: undefined });
+    const store = this.oauthStore;
 
     // The whole callback query string, not just `code`: v2's finishAuth reads
     // `iss` from it and validates the issuer (RFC 9207) before redeeming the
@@ -734,7 +732,15 @@ export class MCPClientManager {
       clientId: config.oauth?.clientId,
       callbackPort,
     });
-    const expectedState = await provider.state();
+    let expectedState: string;
+    try {
+      // Fresh PKCE/state for this attempt so a previous half-finished login can't
+      // poison the exchange. A sign-in that can't be saved stops before the browser opens.
+      await store.patch(config.name, { codeVerifier: undefined, state: undefined });
+      expectedState = await provider.state();
+    } catch (err) {
+      return { ok: false, toolCount: 0, error: formatConnectError(err, config.url) };
+    }
 
     // Loopback server that receives the OAuth redirect. Bound to the fixed
     // callback port that the registered redirect_uri points at.
@@ -765,7 +771,8 @@ export class MCPClientManager {
         return;
       }
       res.end(
-        `<html><body><h1>Login successful!</h1><p>You can close this tab and return to ${APP_NAME}.</p></body></html>`,
+        // The sign-in isn't saved yet, so the page must not call it a success.
+        `<html><body><h1>Almost done</h1><p>Return to ${APP_NAME} to see whether the sign-in worked. You can close this tab.</p></body></html>`,
       );
       codeResolve?.(reqUrl.searchParams);
     });
@@ -828,7 +835,8 @@ export class MCPClientManager {
       clearTimeout(overallTimeout);
       server.close();
       // Clear the now-consumed in-flight PKCE/state so the store only keeps tokens.
-      await store.patch(config.name, { codeVerifier: undefined, state: undefined });
+      // Failing here (logged by the store) doesn't change whether the tokens were saved.
+      await store.patch(config.name, { codeVerifier: undefined, state: undefined }).catch(() => {});
     }
   }
 

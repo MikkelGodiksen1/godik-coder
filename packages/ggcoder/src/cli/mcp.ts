@@ -284,11 +284,19 @@ async function runAdd(sub: "add" | "add-json", rest: string[], cwd: string): Pro
     process.exit(1);
   }
   if (config.oauth?.clientId) {
-    await new McpOAuthStore().setClient(
-      config.name,
-      config.oauth.clientId,
-      parsed.value.clientSecret,
-    );
+    try {
+      await new McpOAuthStore().setClient(
+        config.name,
+        config.oauth.clientId,
+        parsed.value.clientSecret,
+      );
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      process.stderr.write(
+        bad(`✗ Added "${config.name}", but its sign-in client wasn't saved. ${reason}\n`),
+      );
+      process.exit(1);
+    }
   }
   const file = scope === "global" ? globalMcpPath() : projectMcpPath(cwd);
   console.log(good(`✓ Added "${config.name}" to ${scope} scope`) + dim(` (${file})`));
@@ -393,11 +401,18 @@ async function runInteractiveAdd(cwd: string): Promise<void> {
     return;
   }
   if (config.oauth?.clientId) {
-    await new McpOAuthStore().setClient(
-      config.name,
-      config.oauth.clientId,
-      parsed.value.clientSecret,
-    );
+    try {
+      await new McpOAuthStore().setClient(
+        config.name,
+        config.oauth.clientId,
+        parsed.value.clientSecret,
+      );
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.log(bad(`✗ Added "${config.name}", but its sign-in client wasn't saved. ${reason}`));
+      await pause();
+      return;
+    }
   }
   console.log(good(`✓ Added "${config.name}" to ${scope} scope.`));
   console.log(dim("  Restart ggcoder to load the new server."));

@@ -202,13 +202,16 @@ export function McpModal({ onClose }: Props): React.ReactElement {
 
   async function remove(name: string, rowScope: "global" | "project"): Promise<void> {
     try {
-      const { removed } = await removeMcpServer(
+      const { removed, warning } = await removeMcpServer(
         name,
         rowScope,
         rowScope === "project" ? listCwd : undefined,
       );
       if (removed) {
-        toast(`Removed "${name}".`, "success");
+        toast(
+          warning ? `Removed "${name}". ${warning}` : `Removed "${name}".`,
+          warning ? "warning" : "success",
+        );
         await refresh(listCwd);
       } else {
         toast(`No "${name}" found.`, "warning");

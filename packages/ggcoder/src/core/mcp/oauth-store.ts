@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import { getAppPaths } from "@kenkaiiii/gg-core";
+import path from "node:path";
+import { getAppPaths, withFileLock } from "@kenkaiiii/gg-core";
 import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/client";
 import { log } from "../logger.js";
+import { retryWindowsReplace } from "../session-storage.js";
 import { emitMcpTokensChanged } from "./oauth-events.js";
 import { noteMcpTokensSaved } from "./oauth-refresh.js";
 
@@ -24,16 +27,63 @@ export interface McpOAuthEntry {
 }
 
 interface McpAuthFile {
-  version: 1;
   servers: Record<string, McpOAuthEntry>;
+  [key: string]: unknown;
+}
+
+/** The sign-in file couldn't be read or saved. The message is safe to show. */
+export class McpAuthStoreError extends Error {
+  override readonly name = "McpAuthStoreError";
+}
+
+const DAMAGED =
+  "The MCP sign-in file (mcp-auth.json) is damaged, so it was left unchanged. Repair or move it, then try again.";
+/** Saves that lose a race to another process start over, but not forever. */
+const MAX_SAVE_ATTEMPTS = 10;
+/** Saves wait for each other here first, so one process never queues on its own file lock. */
+const saveQueues = new Map<string, Promise<unknown>>();
+
+function inSaveQueue(key: string, save: () => Promise<void>): Promise<void> {
+  const run = (saveQueues.get(key) ?? Promise.resolve()).then(save);
+  const settled = run.catch(() => {});
+  saveQueues.set(key, settled);
+  void settled.then(() => {
+    if (saveQueues.get(key) === settled) saveQueues.delete(key);
+  });
+  return run;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function errorCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | undefined)?.code;
+}
+
+function parseAuthFile(raw: string | undefined): McpAuthFile {
+  if (raw === undefined) return { version: 1, servers: {} };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new McpAuthStoreError(DAMAGED);
+  }
+  if (
+    !isObject(parsed) ||
+    !isObject(parsed.servers) ||
+    !Object.values(parsed.servers).every(isObject)
+  ) {
+    throw new McpAuthStoreError(DAMAGED);
+  }
+  return parsed as McpAuthFile;
 }
 
 /**
  * File-backed store for remote-MCP OAuth credentials, living next to the CLI's
  * other auth at `~/.gg/mcp-auth.json`. Keyed by server name (the same identity
  * the config + UI use). Every read re-reads the file so concurrent sidecars /
- * windows see each other's logins; writes are read-modify-write so two servers
- * don't clobber one another.
+ * windows see each other's logins. Only a missing file counts as empty: an
+ * unreadable one throws and is never replaced, because it may hold every login.
  */
 export class McpOAuthStore {
   constructor(private readonly filePath: string = getAppPaths().mcpAuthFile) {}
@@ -43,27 +93,76 @@ export class McpOAuthStore {
     return this.filePath;
   }
 
-  private async readAll(): Promise<McpAuthFile> {
+  /** The file's text, or undefined when there is no file. */
+  private async readRaw(file: string): Promise<string | undefined> {
+    let raw: string | undefined;
     try {
-      const raw = await fs.readFile(this.filePath, "utf-8");
-      const parsed = JSON.parse(raw) as Partial<McpAuthFile>;
-      return { version: 1, servers: parsed.servers ?? {} };
-    } catch {
-      return { version: 1, servers: {} };
+      // Windows refuses a read for a moment while another process replaces the file.
+      await retryWindowsReplace(async () => {
+        raw = await fs.readFile(file, "utf-8");
+      });
+      return raw;
+    } catch (err) {
+      if (errorCode(err) === "ENOENT") return undefined;
+      throw new McpAuthStoreError(
+        `The MCP sign-in file (mcp-auth.json) couldn't be read (${errorCode(err) ?? "unknown error"}). Nothing was changed.`,
+      );
     }
   }
 
-  private async writeAll(data: McpAuthFile): Promise<void> {
+  private async readAll(): Promise<McpAuthFile> {
+    return parseAuthFile(await this.readRaw(this.filePath));
+  }
+
+  /** Put `content` in place whole, unless the file is no longer what we read. */
+  private async replace(file: string, read: string | undefined, content: string): Promise<boolean> {
+    const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      await fs.writeFile(this.filePath, JSON.stringify(data, null, 2), {
-        encoding: "utf-8",
-        mode: 0o600,
-      });
-    } catch (err) {
-      log("WARN", "mcp", "failed to persist MCP OAuth store", {
-        message: err instanceof Error ? err.message : String(err),
-      });
+      const handle = await fs.open(temp, "wx", 0o600);
+      try {
+        await handle.writeFile(content, "utf-8");
+        await handle.sync().catch(() => {});
+      } finally {
+        await handle.close();
+      }
+      // A holder stalled past the lock's limit loses it; then this save must start over.
+      if ((await this.readRaw(file)) !== read) return false;
+      await retryWindowsReplace(() => fs.rename(temp, file));
+      return true;
+    } finally {
+      await fs.unlink(temp).catch(() => {});
     }
+  }
+
+  /** Read, change and write under a lock shared by every process. Throws when not saved. */
+  private update(change: (servers: McpAuthFile["servers"]) => boolean): Promise<void> {
+    return inSaveQueue(this.filePath, async () => {
+      try {
+        await fs.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+        // A symlinked file stays a symlink.
+        const file = await fs.realpath(this.filePath).catch(() => this.filePath);
+        await withFileLock(file, async () => {
+          for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt++) {
+            const raw = await this.readRaw(file);
+            const data = parseAuthFile(raw);
+            if (!change(data.servers)) return;
+            if (await this.replace(file, raw, JSON.stringify(data, null, 2))) return;
+          }
+          throw new McpAuthStoreError(
+            "The MCP sign-in file (mcp-auth.json) couldn't be saved because other windows kept changing it. Try again.",
+          );
+        });
+      } catch (err) {
+        const failure =
+          err instanceof McpAuthStoreError
+            ? err
+            : new McpAuthStoreError(
+                `The MCP sign-in file (mcp-auth.json) couldn't be saved (${errorCode(err) ?? "unknown error"}).`,
+              );
+        log("WARN", "mcp", "failed to persist MCP OAuth store", { message: failure.message });
+        throw failure;
+      }
+    });
   }
 
   async get(name: string): Promise<McpOAuthEntry> {
@@ -71,11 +170,12 @@ export class McpOAuthStore {
     return all.servers[name] ?? {};
   }
 
-  /** Merge a partial entry into the server's record (read-modify-write). */
+  /** Merge a partial entry into the server's record. Throws when it wasn't saved. */
   async patch(name: string, patch: Partial<McpOAuthEntry>): Promise<void> {
-    const all = await this.readAll();
-    all.servers[name] = { ...(all.servers[name] ?? {}), ...patch };
-    await this.writeAll(all);
+    await this.update((servers) => {
+      servers[name] = { ...(servers[name] ?? {}), ...patch };
+      return true;
+    });
     // Tokens written (login, refresh): unblock a waiting refresh and tell live
     // sessions, so one that cached "Requires login." reconnects.
     if (patch.tokens?.access_token) {
@@ -101,11 +201,11 @@ export class McpOAuthStore {
 
   /** Drop a server's whole OAuth record (used on logout / removal). */
   async clear(name: string): Promise<void> {
-    const all = await this.readAll();
-    if (all.servers[name]) {
-      delete all.servers[name];
-      await this.writeAll(all);
-    }
+    await this.update((servers) => {
+      if (!servers[name]) return false;
+      delete servers[name];
+      return true;
+    });
   }
 
   /** Whether this server has saved tokens (i.e. has completed login at least once). */

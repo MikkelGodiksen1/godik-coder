@@ -87,15 +87,26 @@ export function handleMcpRoutes(
           json(res, 400, { error: saved.error });
           return;
         }
+        let clientError: string | undefined;
         if (config.oauth?.clientId) {
-          await new McpOAuthStore().setClient(
-            config.name,
-            config.oauth.clientId,
-            parsed.value.clientSecret,
-          );
+          try {
+            await new McpOAuthStore().setClient(
+              config.name,
+              config.oauth.clientId,
+              parsed.value.clientSecret,
+            );
+          } catch (err) {
+            clientError = err instanceof Error ? err.message : String(err);
+          }
         }
         // Open windows load it now; the reply doesn't wait on a second connect.
         void ctx.syncMcpServer(config.name);
+        if (clientError) {
+          json(res, 500, {
+            error: `Added "${config.name}", but its sign-in client wasn't saved. ${clientError}`,
+          });
+          return;
+        }
         json(res, 200, saved);
       } catch (err) {
         json(res, 500, {
@@ -137,9 +148,15 @@ export function handleMcpRoutes(
       const targetCwd = bodyCwd ?? ctx.cwd;
       const removed = await removeServer(name, scope, targetCwd);
       // Drop any saved OAuth tokens for this server so a re-add starts clean.
-      await new McpOAuthStore().clear(name).catch(() => {});
+      let warning: string | undefined;
+      try {
+        await new McpOAuthStore().clear(name);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        warning = `The saved sign-in for "${name}" wasn't deleted. ${reason}`;
+      }
       if (removed) await ctx.syncMcpServer(name);
-      json(res, 200, { removed });
+      json(res, 200, { removed, ...(warning ? { warning } : {}) });
     });
     return true;
   }

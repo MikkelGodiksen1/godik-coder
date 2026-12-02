@@ -18,6 +18,10 @@
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
     "src/**/__fixtures__/**",
+    // Imported only by vitest.config.ts and its setup files.
+    "src/test-support/vitest-*.ts",
+    "src/test-support/real-home-guard.ts",
+    "src/test-support/isolated-home.ts",
     // Dev-only benchmarks, run from source via tsx (`pnpm bench:*`).
     "src/**/*-benchmark.ts"
   ]

@@ -137,8 +137,13 @@ async function add(command: string, deps: McpShellDeps, out: Output): Promise<nu
     return 1;
   }
   if (scope === "project") await deps.trustProject(deps.cwd);
+  let clientError: string | undefined;
   if (config.oauth?.clientId) {
-    await deps.saveOAuthClient(config.name, config.oauth.clientId, parsed.value.clientSecret);
+    try {
+      await deps.saveOAuthClient(config.name, config.oauth.clientId, parsed.value.clientSecret);
+    } catch (err) {
+      clientError = err instanceof Error ? err.message : String(err);
+    }
   }
   deps.onAdded();
   out.line(`✓ Added "${config.name}" to ${scope} scope (${scopeFile(scope, deps.cwd)})`);
@@ -157,6 +162,10 @@ async function add(command: string, deps: McpShellDeps, out: Output): Promise<nu
   }
   if (live.others > 0) {
     out.line(`  Also loaded in ${live.others} other open window${live.others === 1 ? "" : "s"}.`);
+  }
+  if (clientError) {
+    out.error(`✗ The sign-in client for "${config.name}" wasn't saved. ${clientError}`);
+    return 1;
   }
   return 0;
 }
@@ -213,11 +222,20 @@ async function remove(args: string[], deps: McpShellDeps, out: Output): Promise<
     return 1;
   }
   // A re-add should start a fresh sign-in.
-  await deps.clearOAuth(name).catch(() => {});
+  let clearError: string | undefined;
+  try {
+    await deps.clearOAuth(name);
+  } catch (err) {
+    clearError = err instanceof Error ? err.message : String(err);
+  }
   out.line(`✓ Removed "${name}" from ${scope} scope (${scopeFile(scope, deps.cwd)})`);
   const live = await deps.sync(name);
   if (live.here?.removed) out.line("  Unloaded from this session.");
   else if (live.here?.connected) out.line("  This session now uses the other scope's entry.");
+  if (clearError) {
+    out.error(`✗ The saved sign-in for "${name}" wasn't deleted. ${clearError}`);
+    return 1;
+  }
   return 0;
 }
 
