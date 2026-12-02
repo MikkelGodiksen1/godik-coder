@@ -1,4 +1,6 @@
 // No-op stand-ins for the Tauri window/event/plugin modules the shared components import.
+import { APP_NAME } from "../../../src/brand";
+
 const noopUnlisten = async () => () => {};
 const fakeWindow = {
   label: "live-preview",
@@ -58,7 +60,7 @@ export class LogicalPosition {
 }
 export class PhysicalPosition extends LogicalPosition {}
 export const getVersion = async () => "live-preview";
-export const getName = async () => "GG Coder";
+export const getName = async () => APP_NAME;
 export const TauriEvent = {};
 // plugin-log
 const log =

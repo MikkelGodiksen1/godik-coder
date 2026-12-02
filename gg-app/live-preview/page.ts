@@ -2,6 +2,7 @@
 // runs among the app's own scripts, so it holds nothing worth stealing: it
 // picks elements, draws outlines and hosts the chat, which is a cross-origin
 // iframe (frame/main.tsx). It sends the frame element data only.
+import { CODER_NAME } from "../src/brand";
 import { parseFrameMessage, type PageToFrame, type PickedElement } from "./protocol";
 
 export interface Picked {
@@ -231,7 +232,7 @@ function mount(frameOrigin: string): void {
   const hostStyle = document.createElement("style");
   hostStyle.textContent = HOST_CSS;
   const iframe = document.createElement("iframe");
-  iframe.title = "GG Coder chat";
+  iframe.title = `${CODER_NAME} chat`;
   iframe.allow = "clipboard-write";
   iframe.src = `${frameOrigin}/frame`;
   shadow.append(hostStyle, iframe);

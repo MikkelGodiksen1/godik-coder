@@ -2,6 +2,8 @@
 // preview chat uses, each mapped to the frame server's matching route. Any
 // other command fails closed, the same way it would if it didn't exist.
 
+import { APP_NAME } from "../../../src/brand";
+
 export const LIVE_HEADER = "x-gg-live";
 
 type Args = Record<string, unknown>;
@@ -62,7 +64,7 @@ export async function frameInvoke<T>(
     body: call.body !== undefined ? JSON.stringify(call.body) : undefined,
     credentials: "omit",
   }).catch((e: unknown) => {
-    throw `GG Coder isn't reachable (${e instanceof Error ? e.message : String(e)})`;
+    throw `${APP_NAME} isn't reachable (${e instanceof Error ? e.message : String(e)})`;
   });
   const body = (await res.json().catch(() => null)) as {
     error?: unknown;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as brand from "./brand";
-import { brandText, CODER_NAME, MENTOR_HANDLE, MENTOR_NAME } from "./brand";
+import { APP_NAME, brandText, CODER_NAME, MENTOR_HANDLE, MENTOR_NAME } from "./brand";
 
 /** The app's own source files as text, keyed by "./Name.tsx" (tests excluded). */
 const SOURCES = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}"], {
@@ -8,6 +8,15 @@ const SOURCES = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,t
   import: "default",
   eager: true,
 });
+/** User-visible text outside gg-app/src: the live preview overlay and the tray. */
+const OUTSIDE_SOURCES = import.meta.glob<string>(
+  [
+    "../live-preview/**/*.{ts,tsx,html}",
+    "!../live-preview/**/*.test.{ts,tsx}",
+    "../src-tauri/src/tray.rs",
+  ],
+  { query: "?raw", import: "default", eager: true },
+);
 const BRAND_FILES = import.meta.glob<string>(
   ["./brand.ts", "../../packages/ggcoder/src/core/brand.ts"],
   { query: "?raw", import: "default", eager: true },
@@ -71,23 +80,47 @@ function codeLines(source: string): string[] {
     .map((line) => line.replace(/(^|\s)\/\/.*$/, ""));
 }
 
+/** "file:line: text" for every unbranded label in `sources`. */
+function unbrandedLabels(sources: Readonly<Record<string, string>>): string[] {
+  return Object.entries(sources).flatMap(([file, source]) => {
+    const allowed = ALLOWED[file.slice(file.lastIndexOf("/") + 1)] ?? [];
+    return (
+      codeLines(source)
+        .map((line, i) => ({ line, at: `${file}:${i + 1}` }))
+        // The critters' "GG!" is gamer for "good game", not the agent.
+        .filter(({ line }) => UNBRANDED.test(line.replace(/"GG!"/g, '""')))
+        .filter(({ line }) => !allowed.some((ok) => ok.test(line)))
+        .map(({ line, at }) => `${at}: ${line.trim()}`)
+    );
+  });
+}
+
 describe("whitelabel guard", () => {
   it("has no unbranded Ken / GG labels in gg-app/src", () => {
     const files = Object.entries(SOURCES).filter(
       ([file]) => !SKIP_FILES.has(file.slice(file.lastIndexOf("/") + 1)),
     );
     expect(files.length).toBeGreaterThan(100);
-    const hits = files.flatMap(([file, source]) => {
-      const allowed = ALLOWED[file.slice(file.lastIndexOf("/") + 1)] ?? [];
-      return (
-        codeLines(source)
-          .map((line, i) => ({ line, at: `${file}:${i + 1}` }))
-          // The critters' "GG!" is gamer for "good game", not the agent.
-          .filter(({ line }) => UNBRANDED.test(line.replace(/"GG!"/g, '""')))
-          .filter(({ line }) => !allowed.some((ok) => ok.test(line)))
-          .map(({ line, at }) => `${at}: ${line.trim()}`)
-      );
-    });
-    expect(hits).toEqual([]);
+    expect(unbrandedLabels(Object.fromEntries(files))).toEqual([]);
+  });
+
+  it("has no unbranded Ken / GG labels in the live preview or the tray", () => {
+    // A moved file must not turn this into a check of nothing.
+    expect(Object.keys(OUTSIDE_SOURCES)).toEqual(
+      expect.arrayContaining([
+        "../live-preview/frame.html",
+        "../live-preview/frame/main.tsx",
+        "../live-preview/frame/shims/invoke.ts",
+        "../live-preview/page.ts",
+        "../src-tauri/src/tray.rs",
+      ]),
+    );
+    expect(unbrandedLabels(OUTSIDE_SOURCES)).toEqual([]);
+  });
+
+  // HTML and Rust can't import brand.ts, so their copies are checked against it.
+  it("names the app in the live preview's title and the tray tooltip", () => {
+    expect(OUTSIDE_SOURCES["../live-preview/frame.html"]).toContain(`<title>${APP_NAME}</title>`);
+    expect(OUTSIDE_SOURCES["../src-tauri/src/tray.rs"]).toContain(`.tooltip("${APP_NAME}")`);
   });
 });

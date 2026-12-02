@@ -40,6 +40,7 @@ import {
   type SidecarEvent,
 } from "../../src/agent";
 import type { PendingAttachment } from "../../src/attachments";
+import { CODER_NAME } from "../../src/brand";
 import type { DraftEnhancement } from "../../src/PromptEnhancement";
 import { chipName, toDevUrl, type PickedElement } from "../protocol";
 import { createParentBridge } from "./bridge";
@@ -481,7 +482,7 @@ function LiveApp() {
         <button
           type="button"
           className="pill"
-          aria-label={running ? "Open GG Coder chat (working)" : "Open GG Coder chat"}
+          aria-label={running ? `Open ${CODER_NAME} chat (working)` : `Open ${CODER_NAME} chat`}
           onClick={() => {
             setOpen(true);
             focusInput();
@@ -492,10 +493,10 @@ function LiveApp() {
           ) : (
             <ChatCircleDotsIcon size={16} aria-hidden />
           )}
-          <span>{running ? "GG Coder is working" : "Ask GG Coder"}</span>
+          <span>{running ? `${CODER_NAME} is working` : `Ask ${CODER_NAME}`}</span>
         </button>
       )}
-      <section className="dock" aria-label="GG Coder" hidden={!open}>
+      <section className="dock" aria-label={CODER_NAME} hidden={!open}>
         {!noteSeen && (
           <p className="lp-note" role="note">
             This preview has its own port, so sign-ins and saved data won't carry over.
@@ -542,7 +543,7 @@ function LiveApp() {
           <button
             type="button"
             className="minimise"
-            aria-label="Minimise GG Coder chat"
+            aria-label={`Minimise ${CODER_NAME} chat`}
             title="Minimise"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
@@ -630,7 +631,9 @@ function LiveApp() {
                 attachInput={(el) => {
                   inputRef.current = el;
                 }}
-                displayPlaceholder={picked ? "Ask GG Coder about this element…" : "Ask GG Coder…"}
+                displayPlaceholder={
+                  picked ? `Ask ${CODER_NAME} about this element…` : `Ask ${CODER_NAME}…`
+                }
                 lastKeystrokeAtRef={lastKeystrokeAtRef}
                 historyIndex={historyIndex}
                 setHistoryIndex={setHistoryIndex}

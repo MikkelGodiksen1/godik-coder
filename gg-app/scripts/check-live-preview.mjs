@@ -144,7 +144,7 @@ const step = (name) => console.log(`ok - ${name}`);
 
 try {
   await page.goto(status.url);
-  const chat = page.frameLocator('iframe[title="GG Coder chat"]');
+  const chat = page.frameLocator('iframe[title="GC chat"]');
   const input = chat.locator("textarea");
   await input.waitFor({ timeout: 15000 });
   // The part of the iframe that shows and takes clicks: its box less its clip.
@@ -226,10 +226,10 @@ try {
   step("the picked outline follows the element through scrolling");
 
   // ── Minimise and reopen ──
-  await chat.getByRole("button", { name: "Minimise GG Coder chat" }).click();
-  await chat.getByRole("button", { name: "Open GG Coder chat" }).waitFor();
+  await chat.getByRole("button", { name: "Minimise GC chat" }).click();
+  await chat.getByRole("button", { name: "Open GC chat" }).waitFor();
   await page.waitForFunction((src) => (0, eval)(`(${src})`)()?.h < 120, VISIBLE.toString());
-  await chat.getByRole("button", { name: "Open GG Coder chat" }).click();
+  await chat.getByRole("button", { name: "Open GC chat" }).click();
   await input.waitFor();
   step("minimise leaves a small pill, and it reopens");
 

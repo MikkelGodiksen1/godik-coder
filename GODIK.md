@@ -69,11 +69,11 @@ git log --no-merges --oneline v0.97.5..HEAD             # fork commits, oldest l
    vars, `GG-WORLD-PRIVACY.md`, `.gg/` paths and pixel-art rows are untouched.
 
 3. **Guard:** the "whitelabel guard" test in `gg-app/src/brand.test.ts` scans
-   `gg-app/src` for any hard-coded Ken / GG / GG Coder outside comments. When a
+   `gg-app/src`, `gg-app/live-preview` and `src-tauri/src/tray.rs` for any hard-coded Ken / GG / GG Coder outside comments. When a
    merge brings a new upstream label, CI goes red and names the file:line. Fix it
    with a constant or `brandText`, not by adding it to the allowlist (that list
    is for things that must keep the upstream name, like the `GG Motion` folder).
-   The guard covers the app only: sidecar strings need a manual grep (below).
+   The guard covers those only: sidecar and other Rust strings need a manual grep (below).
 
 **Persisted text keeps working.** The autopilot preamble and the
 "`<mentor>` autopilot (injected)" label are written into session files and
