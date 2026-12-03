@@ -81,6 +81,10 @@ export function isolateTestHome(): string {
   const base = path.join(repo, "node_modules", ".gg-test-homes");
   fs.mkdirSync(base, { recursive: true });
   const home = fs.mkdtempSync(path.join(fs.realpathSync.native(base), "home-"));
+  // Windows resolves a program's known folders from the profile and fails if they are missing.
+  for (const name of ["Local", "Roaming"]) {
+    fs.mkdirSync(path.join(home, "AppData", name), { recursive: true });
+  }
   process.env[TEST_HOME_ENV] = home;
   process.env.HOME = home;
   process.env.USERPROFILE = home;

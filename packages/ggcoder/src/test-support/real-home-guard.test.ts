@@ -25,6 +25,12 @@ describe("real home guard", () => {
     expect(child.stdout).toBe(os.homedir());
   });
 
+  it("has the profile folders native Windows programs look for", () => {
+    for (const name of ["Local", "Roaming"]) {
+      expect(fs.statSync(path.join(os.homedir(), "AppData", name)).isDirectory()).toBe(true);
+    }
+  });
+
   it("gives a child with no home in its environment the throwaway one", () => {
     const child = spawnSync(process.execPath, ["-e", PRINT_HOME], {
       encoding: "utf8",
