@@ -26,7 +26,7 @@ import {
   MCP_OAUTH_CALLBACK_PORT,
   MCP_OAUTH_CALLBACK_PATH,
 } from "./oauth-provider.js";
-import { McpOAuthStore } from "./oauth-store.js";
+import { McpAuthStoreError, McpOAuthStore } from "./oauth-store.js";
 import { onMcpTokensChanged } from "./oauth-events.js";
 import { guardRefreshFetch } from "./oauth-refresh.js";
 import { isLocalhost, alternateLoopback, isNetworkError } from "./loopback.js";
@@ -111,6 +111,8 @@ export interface MCPConnectResult {
   /** True when the server returned 401/Unauthorized and an OAuth login is
    *  required before it can connect. The UI surfaces this as "requires login". */
   requiresAuth?: boolean;
+  /** True when the saved sign-ins couldn't be read, so a later change may fix it. */
+  authUnreadable?: boolean;
 }
 
 /** Outcome of an interactive remote-MCP OAuth login. */
@@ -286,9 +288,9 @@ export class MCPClientManager {
     this.onLateConnect = opts.onLateConnect;
   }
 
-  /** Remember / forget "Requires login." servers and watch for their tokens. */
+  /** Remember / forget servers waiting for a usable sign-in and watch for their tokens. */
   private trackAuth(config: MCPServerConfig, result: MCPConnectResult): void {
-    if (result.ok || !result.requiresAuth || !config.url) {
+    if (result.ok || !(result.requiresAuth || result.authUnreadable) || !config.url) {
       this.authPending.delete(config.name);
     } else {
       this.authPending.set(config.name, config);
@@ -649,7 +651,8 @@ export class MCPClientManager {
         ? "Requires login."
         : formatConnectError(result.reason, enabled[i].url);
       log("WARN", "mcp", `Failed to connect to MCP server "${name}"`, { error });
-      return { name, ok: false, toolCount: 0, tools: [], error, requiresAuth };
+      const authUnreadable = result.reason instanceof McpAuthStoreError && result.reason.unreadable;
+      return { name, ok: false, toolCount: 0, tools: [], error, requiresAuth, authUnreadable };
     });
 
     for (const [i, result] of results.entries()) this.trackAuth(enabled[i], result);

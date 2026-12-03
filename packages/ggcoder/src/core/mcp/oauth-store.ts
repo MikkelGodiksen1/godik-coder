@@ -4,6 +4,7 @@ import path from "node:path";
 import { getAppPaths, withFileLock } from "@kenkaiiii/gg-core";
 import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/client";
 import { log } from "../logger.js";
+import { processIsAlive } from "../session-manager.js";
 import { retryWindowsReplace } from "../session-storage.js";
 import { emitMcpTokensChanged } from "./oauth-events.js";
 import { noteMcpTokensSaved } from "./oauth-refresh.js";
@@ -34,6 +35,14 @@ interface McpAuthFile {
 /** The sign-in file couldn't be read or saved. The message is safe to show. */
 export class McpAuthStoreError extends Error {
   override readonly name = "McpAuthStoreError";
+
+  constructor(
+    message: string,
+    /** The file exists but can't be used, so whether a sign-in is saved is unknown. */
+    readonly unreadable = false,
+  ) {
+    super(message);
+  }
 }
 
 const DAMAGED =
@@ -66,16 +75,27 @@ function parseAuthFile(raw: string | undefined): McpAuthFile {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new McpAuthStoreError(DAMAGED);
+    throw new McpAuthStoreError(DAMAGED, true);
   }
   if (
     !isObject(parsed) ||
     !isObject(parsed.servers) ||
     !Object.values(parsed.servers).every(isObject)
   ) {
-    throw new McpAuthStoreError(DAMAGED);
+    throw new McpAuthStoreError(DAMAGED, true);
   }
   return parsed as McpAuthFile;
+}
+
+/** A save that crashed left a copy of every sign-in, which a logout must not miss. */
+async function removeCrashedSaves(file: string): Promise<void> {
+  const prefix = `${path.basename(file)}.`;
+  for (const name of await fs.readdir(path.dirname(file)).catch(() => [])) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = /^(\d+)\.[0-9a-f-]{36}\.tmp$/.exec(name.slice(prefix.length))?.[1];
+    if (pid === undefined || processIsAlive(Number(pid))) continue;
+    await fs.unlink(path.join(path.dirname(file), name)).catch(() => {});
+  }
 }
 
 /**
@@ -106,6 +126,7 @@ export class McpOAuthStore {
       if (errorCode(err) === "ENOENT") return undefined;
       throw new McpAuthStoreError(
         `The MCP sign-in file (mcp-auth.json) couldn't be read (${errorCode(err) ?? "unknown error"}). Nothing was changed.`,
+        true,
       );
     }
   }
@@ -125,10 +146,13 @@ export class McpOAuthStore {
       } finally {
         await handle.close();
       }
-      // A holder stalled past the lock's limit loses it; then this save must start over.
-      if ((await this.readRaw(file)) !== read) return false;
-      await retryWindowsReplace(() => fs.rename(temp, file));
-      return true;
+      let unchanged = false;
+      await retryWindowsReplace(async () => {
+        // A holder stalled past the lock's limit loses it; then this save must start over.
+        unchanged = (await this.readRaw(file)) === read;
+        if (unchanged) await fs.rename(temp, file);
+      });
+      return unchanged;
     } finally {
       await fs.unlink(temp).catch(() => {});
     }
@@ -142,6 +166,7 @@ export class McpOAuthStore {
         // A symlinked file stays a symlink.
         const file = await fs.realpath(this.filePath).catch(() => this.filePath);
         await withFileLock(file, async () => {
+          await removeCrashedSaves(file);
           for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt++) {
             const raw = await this.readRaw(file);
             const data = parseAuthFile(raw);

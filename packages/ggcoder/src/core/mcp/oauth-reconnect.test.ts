@@ -249,6 +249,32 @@ describe("remote MCP OAuth: refresh + reconnect", () => {
     expect(await m.whenConnected("trello", 1000)).toEqual({ ok: true });
   }, 10_000);
 
+  it("a session that started while the sign-in file was damaged reconnects once it is repaired", async () => {
+    await store.patch("trello", {
+      clientInformation: clientInformation as never,
+      tokens: {
+        access_token: "A-saved",
+        refresh_token: "R-saved",
+        token_type: "Bearer",
+        issuer: ISSUER,
+      } as never,
+    });
+    remote.validAccess.add("A-saved");
+    const good = await fs.readFile(store.path, "utf8");
+    await fs.writeFile(store.path, good.slice(0, -20));
+    let resolveLate!: () => void;
+    const lateArrived = new Promise<void>((resolve) => {
+      resolveLate = resolve;
+    });
+    const m = manager(() => resolveLate());
+    const [first] = await m.connectAllDetailed([config]);
+    expect(first).toMatchObject({ ok: false, error: expect.stringMatching(/damaged/) });
+
+    await fs.writeFile(store.path, good);
+    await lateArrived;
+    expect(await m.whenConnected("trello", 1000)).toEqual({ ok: true });
+  }, 10_000);
+
   it("a session without a late-connect consumer never watches or retries", async () => {
     await store.patch("trello", { clientInformation: clientInformation as never });
     const m = manager();

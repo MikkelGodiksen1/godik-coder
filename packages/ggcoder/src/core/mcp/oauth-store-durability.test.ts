@@ -94,8 +94,47 @@ describe("McpOAuthStore never loses saved sign-ins", () => {
     for (const name of ["trello", "canva", "neon"]) expect(await store.hasTokens(name)).toBe(true);
   });
 
+  it("keeps what another process saved while Windows made the replace wait", async () => {
+    const store = new McpOAuthStore(file);
+    await store.patch("trello", { tokens: tokens("T") });
+    const rename = fs.rename;
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    let raced = false;
+    vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (raced) return rename(from, to);
+      raced = true;
+      const other = JSON.parse(await fs.readFile(file, "utf8")) as {
+        servers: Record<string, unknown>;
+      };
+      other.servers.canva = { tokens: tokens("C") };
+      await fs.writeFile(`${file}.other`, JSON.stringify(other));
+      await rename(`${file}.other`, file);
+      throw Object.assign(new Error("busy"), { code: "EPERM" });
+    });
+    await store.patch("neon", { tokens: tokens("N") });
+    expect(raced).toBe(true);
+    for (const name of ["trello", "canva", "neon"]) expect(await store.hasTokens(name)).toBe(true);
+  });
+
+  it("recovers from a crashed save, and a logout also deletes the copy it left", async () => {
+    const store = new McpOAuthStore(file);
+    await store.patch("trello", { tokens: tokens("T") });
+    const uuid = "00000000-0000-4000-8000-000000000000";
+    const deadPid = 2147483644;
+    const copy = await fs.readFile(file, "utf8");
+    await fs.writeFile(`${file}.${deadPid}.${uuid}.tmp`, copy);
+    await fs.writeFile(`${file}.lock`, JSON.stringify({ pid: deadPid, timestamp: Date.now() }));
+    // Another process that is still saving, and a file that isn't ours.
+    const kept = [`mcp-auth.json.${process.ppid}.${uuid}.tmp`, "mcp-auth.json.bak"];
+    for (const name of kept) await fs.writeFile(path.join(dir, name), "x");
+    await store.clear("trello");
+    expect(await store.hasTokens("trello")).toBe(false);
+    expect((await fs.readdir(dir)).sort()).toEqual(["mcp-auth.json", ...kept].sort());
+  });
+
   it("keeps fields it doesn't know and stays private to the user", async () => {
-    await fs.writeFile(file, '{"version":1,"later":true,"servers":{}}', { mode: 0o600 });
+    await fs.writeFile(file, '{"version":1,"later":true,"servers":{}}');
+    await fs.chmod(file, 0o644);
     await new McpOAuthStore(file).patch("trello", { tokens: tokens("T") });
     expect(JSON.parse(await fs.readFile(file, "utf8"))).toMatchObject({ later: true });
     if (process.platform !== "win32") expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
