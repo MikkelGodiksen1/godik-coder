@@ -1,15 +1,19 @@
-import { CODER_NAME, MENTOR_HANDLE } from "../core/brand.js";
+import { CODER_NAME, MENTOR_HANDLE } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import type http from "node:http";
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { ToolResultContent } from "@kenkaiiii/gg-ai";
-import { restoreAppErrorPayload } from "../app-error.js";
-import type { KenTurnPayload, AppMarkerPayload } from "../core/session-manager.js";
+import { restoreAppErrorPayload } from "@kenkaiiii/gg-engine/internal/app-error.js";
+import type {
+  KenTurnPayload,
+  AppMarkerPayload,
+} from "@kenkaiiii/gg-engine/internal/core/session-manager.js";
 import {
   mentorOrderHistoryRow,
   readMentorOrderMarker,
   type MentorOrderMarkerData,
-} from "../core/mentor-order.js";
+} from "@kenkaiiii/gg-engine/internal/core/mentor-order.js";
 import {
   normalizeAutopilotMarkersForHistory,
   normalizeAppMarkersForHistory,
@@ -20,14 +24,19 @@ import {
   restoreAssistantTexts,
   resolveRestoredCommand,
   extractToolImagePaths,
-} from "../core/session-history.js";
-import { spawnedTasks } from "../tools/subagent-shared.js";
-import { PROMPT_COMMANDS } from "../core/prompt-commands.js";
-import { animatedPreview, downscaleForPreview, IMAGE_MEDIA_TYPES } from "../utils/image.js";
-import { readFileBounded } from "../tools/operations.js";
+} from "@kenkaiiii/gg-engine/internal/core/session-history.js";
+import { spawnedTasks } from "@kenkaiiii/gg-engine/internal/tools/subagent-shared.js";
+import { PROMPT_COMMANDS } from "@kenkaiiii/gg-engine/internal/core/prompt-commands.js";
+import {
+  animatedPreview,
+  downscaleForPreview,
+  IMAGE_MEDIA_TYPES,
+} from "@kenkaiiii/gg-engine/internal/utils/image.js";
+import { readFileBounded } from "@kenkaiiii/gg-engine/internal/tools/operations.js";
 import { json } from "./http.js";
 import { type HistoryEntryForWire, detectHookKind } from "./history.js";
 import type { SessionRouteContext } from "./route-context.js";
+import { parsePrAnswer, prRefFromUrl } from "./pr-card.js";
 
 /**
  * The restored worker rows for one delegation call, as the transcript shows
@@ -91,6 +100,114 @@ export async function restoredGifPreview(
 const GIF_PREVIEW_CACHE_SIZE = 32;
 const gifPreviewCache = new Map<string, string>();
 
+/**
+ * Downscaled previews by their source bytes, newest last: reopening a session
+ * (or another with the same screenshots) skips resizing every image again.
+ * Bounded by the previews' total size.
+ */
+const PREVIEW_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const previewCache = new Map<string, string>();
+let previewCacheBytes = 0;
+
+/** The base64 preview of an image, from its base64 (`data`) or raw bytes. */
+export async function cachedPreview(source: { data: string } | { raw: Buffer }): Promise<string> {
+  const hash = createHash("sha256");
+  if ("data" in source) hash.update("b64\0").update(source.data);
+  else hash.update("raw\0").update(source.raw);
+  const key = hash.digest("hex");
+  const hit = previewCache.get(key);
+  if (hit !== undefined) {
+    previewCache.delete(key);
+    previewCache.set(key, hit);
+    return hit;
+  }
+  const input = "data" in source ? Buffer.from(source.data, "base64") : source.raw;
+  const preview = (await downscaleForPreview(input)).toString("base64");
+  previewCache.set(key, preview);
+  previewCacheBytes += preview.length;
+  for (const [oldKey, old] of previewCache) {
+    if (previewCacheBytes <= PREVIEW_CACHE_MAX_BYTES) break;
+    previewCache.delete(oldKey);
+    previewCacheBytes -= old.length;
+  }
+  return preview;
+}
+
+/** Image previews resized at once while restoring: sharp works on the thread pool. */
+const PREVIEW_CONCURRENCY = 4;
+
+function createLimiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async (task) => {
+    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try {
+      return await task();
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}
+
+type ToolImage = { src: string; path?: string };
+
+/**
+ * The preview rows of one tool result's images (screenshots, generate_image),
+ * in order. Persisted results keep the image bytes but not the live preview,
+ * so each is downscaled again (or read from the cache).
+ */
+function toolResultImages(
+  tr: { content: ToolResultContent },
+  toolName: string | undefined,
+  limit: <T>(task: () => Promise<T>) => Promise<T>,
+): Promise<ToolImage[]> | null {
+  if (typeof tr.content === "string") return null;
+  const imageBlocks = tr.content.filter((c) => c.type === "image");
+  if (imageBlocks.length === 0) return null;
+  // Extract the path from the text block so the restored image stays
+  // clickable (read / screenshot / generate_image formats).
+  const textBlock = tr.content.find(
+    (c) => c.type === "text" && "text" in c && typeof c.text === "string",
+  );
+  const textContent = textBlock && textBlock.type === "text" ? textBlock.text : "";
+  const imgPaths = extractToolImagePaths(textContent);
+
+  // Paths pair with image blocks in order (a tool saves one file per image).
+  const jobs: Array<Promise<ToolImage | null>> = [];
+  let blockIndex = 0;
+  for (const block of imageBlocks) {
+    if (block.type !== "image") continue;
+    const imgPath = imgPaths[blockIndex++];
+    jobs.push(
+      limit(async () => {
+        const animated = await restoredGifPreview(toolName, imgPath);
+        if (animated) return { src: animated, path: imgPath };
+        const preview = await cachedPreview({ data: block.data });
+        return { src: `data:${block.mediaType};base64,${preview}`, path: imgPath };
+      }),
+    );
+  }
+  // generate_image persists only its first image's pixels; the rest exist
+  // only on disk, so preview them from their files. Skip silently if a file
+  // was moved or deleted since.
+  const extraPaths = toolName === "generate_image" ? imgPaths.slice(blockIndex) : [];
+  for (const extraPath of extraPaths) {
+    const mediaType = IMAGE_MEDIA_TYPES[path.extname(extraPath).toLowerCase()];
+    if (!mediaType) continue;
+    jobs.push(
+      limit(async () => {
+        const raw = await readFileBounded(extraPath).catch(() => null);
+        if (!raw) return null;
+        const preview = await cachedPreview({ raw });
+        return { src: `data:${mediaType};base64,${preview}`, path: extraPath };
+      }),
+    );
+  }
+  return Promise.all(jobs).then((rows) => rows.filter((row): row is ToolImage => row !== null));
+}
+
 export function handleHistoryRoutes(
   ctx: SessionRouteContext,
   req: http.IncomingMessage,
@@ -144,6 +261,21 @@ export function handleHistoryRoutes(
             content: tr.content,
             isError: tr.isError ?? false,
           });
+        }
+      }
+
+      // Start every image preview now, a few at a time; the replay below
+      // awaits each in transcript order, so the rows come out as before.
+      const limit = createLimiter(PREVIEW_CONCURRENCY);
+      const imagesByResult = new Map<object, Promise<ToolImage[]>>();
+      for (const msg of messages) {
+        if (msg.role !== "tool" || getHistoryMessageVisibility(msg) === "hidden") continue;
+        for (const tr of msg.content) {
+          const images = toolResultImages(tr, toolNameById.get(tr.toolCallId), limit);
+          if (!images) continue;
+          // Awaited in the replay; this only keeps an early failure from going unhandled.
+          images.catch(() => {});
+          imagesByResult.set(tr, images);
         }
       }
 
@@ -278,6 +410,21 @@ export function handleHistoryRoutes(
               text: "",
               security: { rule: d.rule, target: typeof d.target === "string" ? d.target : "" },
             });
+          } else if (marker.kind === "pr_card") {
+            const ref = typeof d.url === "string" ? prRefFromUrl(d.url) : null;
+            const after = d.after === "ship" || d.after === "changes" ? d.after : undefined;
+            if (ref)
+              history.push({
+                role: "assistant",
+                text: "",
+                prCard: { ...ref, ...(after ? { after } : {}) },
+              });
+          } else if (marker.kind === "run_stopped") {
+            history.push({
+              role: "assistant",
+              text: "",
+              stopped: { source: typeof d.source === "string" ? d.source : null },
+            });
           } else if (marker.kind === "checkout" && typeof d.text === "string") {
             history.push({ role: "assistant", text: "", checkoutNotice: d.text });
           } else if (marker.kind === "error" && typeof d.headline === "string") {
@@ -339,53 +486,9 @@ export function handleHistoryRoutes(
             // Tool result messages: check for ImageContent blocks (screenshots,
             // generated images) and emit a toolImages entry.
             for (const tr of msg.content) {
-              if (typeof tr.content === "string") continue;
-              const imageBlocks = tr.content.filter((c) => c.type === "image");
-              if (imageBlocks.length === 0) continue;
-              // Extract the path from the text block so the restored image
-              // stays clickable (read / screenshot / generate_image formats).
-              const textBlock = tr.content.find(
-                (c) => c.type === "text" && "text" in c && typeof c.text === "string",
-              );
-              const textContent = textBlock && textBlock.type === "text" ? textBlock.text : "";
-              const imgPaths = extractToolImagePaths(textContent);
-
-              // Downscale each image for the webview preview. Paths pair with
-              // image blocks in order (a tool saves one file per image).
-              const toolImages: Array<{ src: string; path?: string }> = [];
-              let blockIndex = 0;
-              for (const block of imageBlocks) {
-                if (block.type !== "image") continue;
-                const imgPath = imgPaths[blockIndex++];
-                const animated = await restoredGifPreview(toolNameById.get(tr.toolCallId), imgPath);
-                if (animated) {
-                  toolImages.push({ src: animated, path: imgPath });
-                  continue;
-                }
-                const previewBuf = await downscaleForPreview(Buffer.from(block.data, "base64"));
-                toolImages.push({
-                  src: `data:${block.mediaType};base64,${previewBuf.toString("base64")}`,
-                  path: imgPath,
-                });
-              }
-              // generate_image persists only its first image's pixels; the
-              // rest exist only on disk, so preview them from their files.
-              // Skip silently if a file was moved or deleted since.
-              const extraPaths =
-                toolNameById.get(tr.toolCallId) === "generate_image"
-                  ? imgPaths.slice(blockIndex)
-                  : [];
-              for (const extraPath of extraPaths) {
-                const mediaType = IMAGE_MEDIA_TYPES[path.extname(extraPath).toLowerCase()];
-                if (!mediaType) continue;
-                const raw = await readFileBounded(extraPath).catch(() => null);
-                if (!raw) continue;
-                const previewBuf = await downscaleForPreview(raw);
-                toolImages.push({
-                  src: `data:${mediaType};base64,${previewBuf.toString("base64")}`,
-                  path: extraPath,
-                });
-              }
+              const pending = imagesByResult.get(tr);
+              if (!pending) continue;
+              const toolImages = await pending;
               if (toolImages.length > 0) {
                 history.push({
                   role: "assistant",
@@ -432,6 +535,8 @@ export function handleHistoryRoutes(
             // the live run rendered no bubble for them, so showing them here
             // would fill a reopened session with machine-facing status lines
             // the user never saw while working.
+            const prAnswer = parsePrAnswer(hint?.prAnswer);
+            const at = ctx.session.getMessageTime(msg);
             if (
               (!msg.provenance || (!restored.autopilotInjected && !restored.notification)) &&
               (text.trim() || restored.images.length > 0 || restored.attachments.length > 0)
@@ -439,6 +544,7 @@ export function handleHistoryRoutes(
               history.push({
                 role: "user",
                 text: command ?? text,
+                ...(at !== undefined && !compacted ? { at } : {}),
                 images: restored.images,
                 ...(restored.attachments.length > 0 ? { attachments: restored.attachments } : {}),
                 hook,
@@ -452,6 +558,7 @@ export function handleHistoryRoutes(
                   : {}),
                 ...(hint?.kenSent === true ? { kenSent: true } : {}),
                 ...(Array.isArray(hint?.enhancements) ? { enhancements: hint.enhancements } : {}),
+                ...(prAnswer ? { prAnswer } : {}),
               });
               // Live showed the video-capability warning right after the bubble.
               if (restored.videoWarning) {
@@ -463,10 +570,12 @@ export function handleHistoryRoutes(
             // splits bubbles at server_tool_call boundaries, and the persisted
             // content keeps those blocks separate. Ideal-review candidate drafts
             // are intentionally omitted to match the live pre-final hook flow.
+            const at = ctx.session.getMessageTime(msg);
             for (const blockText of restoreAssistantTexts(msg.content)) {
               history.push({
                 role: "assistant",
                 text: blockText,
+                ...(at !== undefined ? { at } : {}),
                 images: [],
                 hook: null,
                 command: false,

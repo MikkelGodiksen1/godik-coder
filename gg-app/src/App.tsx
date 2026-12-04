@@ -216,6 +216,7 @@ import { shellCommandFromInput, shellItemFromHistory, useShellRuns } from "./use
 import { filterShellSuggestions, shellEnterPicks } from "./shell-menu";
 import "./App.css";
 import { queueIdsForBubbles } from "./queued-bubble";
+import { withoutEngineOnlyRows } from "./history-rows";
 import "./Deck.css";
 import "./Trophies.css";
 
@@ -1229,7 +1230,7 @@ function App(): React.ReactElement {
         setTranscriptEpoch((epoch) => epoch + 1);
         setItems(
           collapseSecurityRows(
-            history.map((h): Item => {
+            withoutEngineOnlyRows(history).map((h): Item => {
               // Tool-produced images (screenshots, generate_image) — reconstructed
               // from persisted ImageContent blocks, downsampled by the sidecar.
               if (h.toolImages && h.toolImages.length > 0)

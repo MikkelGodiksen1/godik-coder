@@ -293,7 +293,8 @@ try {
   assert.ok(Math.max(...gaps) - Math.min(...gaps) < 1, `composer moved: ${gaps.join(",")}`);
   assert.equal(await isPicking(), true, "Esc in the chat keeps pick mode on");
   await chat.locator("textarea").press("Escape");
-  assert.equal(await isPicking(), false, "a second Esc leaves pick mode");
+  // The page hears it by postMessage, a moment later.
+  await page.waitForFunction(() => !document.documentElement.classList.contains("gg-live-picking"));
   // The same from the page itself, after a right-click pick.
   await page.click("#list li:first-child", { button: "right" });
   await chat.locator(".inputwrap").getByText("<li> Latte").waitFor();
@@ -303,7 +304,7 @@ try {
   await chat.locator(".inputwrap").getByText("<li> Latte").waitFor({ state: "detached" });
   assert.equal(await isPicking(), true, "Esc on the page keeps pick mode on");
   await page.keyboard.press("Escape");
-  assert.equal(await isPicking(), false);
+  await page.waitForFunction(() => !document.documentElement.classList.contains("gg-live-picking"));
   step("Esc drops the picked element, keeps pick mode on, and the composer holds still");
 
   // ── The page's own scripts can't reach the agent ──
@@ -372,6 +373,23 @@ try {
   await chat.getByText("Make the heading blue").waitFor({ timeout: 15000 });
   await chat.getByText("Done, the heading is blue now.").waitFor();
   step("a reload replays the conversation");
+
+  // ── Another tab: a chat of its own (the frame server keys sessions by tab) ──
+  const page2 = await context.newPage();
+  page2.on("pageerror", (e) => errors.push(`page 2: ${e.message}`));
+  await page2.goto(status.url);
+  const chat2 = page2.frameLocator('iframe[title="GC chat"]');
+  await chat2.locator("textarea").waitFor({ timeout: 15000 });
+  await page2.waitForTimeout(600);
+  assert.equal(await chat2.getByText("Make the heading blue").count(), 0, "tab 2 starts empty");
+  await chat2.locator("textarea").fill("Only in the second tab");
+  await chat2.locator("textarea").press("Enter");
+  await chat2.getByText("Only in the second tab").waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await chat.getByText("Only in the second tab").count(), 0, "tab 1 never sees it");
+  await chat.getByText("Make the heading blue").waitFor();
+  await page2.close();
+  step("each browser tab has its own chat");
 
   // Let the entrance fades settle so the capture shows the resting chat.
   await page.waitForTimeout(800);

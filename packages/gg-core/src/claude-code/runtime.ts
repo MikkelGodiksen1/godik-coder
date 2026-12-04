@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { getAppPaths } from "../paths.js";
 import type { OAuthLoginCallbacks } from "../oauth/types.js";
+import { assertKeychainReachable } from "./keychain.js";
 import { extractFileFromTarGz } from "./tar.js";
 import manifestJson from "./manifest.json" with { type: "json" };
 
@@ -314,11 +315,13 @@ function runCommand(opts: ClaudeCodeRunOptions): { command: string; prefix: stri
   return { command: binary, prefix: [] };
 }
 
-function runClaude(
+async function runClaude(
   args: string[],
   opts: ClaudeCodeRunOptions,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const { command, prefix } = runCommand(opts);
+  // GODIK CODER: Claude Code reads its login from the keychain; never start it without one.
+  await assertKeychainReachable();
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...prefix, ...args], {
       env: claudeCodeEnv(opts),
@@ -405,6 +408,8 @@ export async function loginClaudeCode(
   opts: ClaudeCodeRunOptions = {},
 ): Promise<void> {
   const { command, prefix } = runCommand(opts);
+  // GODIK CODER: without a keychain, Claude Code's login makes macOS offer a keychain reset.
+  await assertKeychainReachable();
   const home = claudeCodeHome(opts);
   await fsp.mkdir(claudeCodeConfigDir(opts), { recursive: true });
   const tag = `${process.pid}-${crypto.randomBytes(4).toString("hex")}`;

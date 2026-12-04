@@ -581,7 +581,9 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
       // early-return so they never touch the build-session handling below.
       if (handleAutopilotEvent(e)) return;
       if (handleShellEvent?.(e)) return;
-      const d = e.data as Record<string, unknown>;
+      // Ken's engine adds `run_stopped` after a cancelled run's `run_end`.
+      const data = e.data as Record<string, unknown>;
+      const d = e.type === "run_stopped" ? { ...data, cancelled: true } : data;
       switch (e.type) {
         case "ready": {
           const readyState = d as unknown as AgentState;
@@ -1027,7 +1029,10 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           else playSound("error");
           break;
         }
+        case "run_stopped":
         case "run_end": {
+          // run_stopped normally follows run_end; it only ends a run still open.
+          if (e.type === "run_stopped" && !runOpenRef.current) break;
           // Cancels and errors end a run without agent_done; never strand held
           // text, and clear arming so the next run starts streaming live.
           releaseHeldText();

@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DICTATION_MODEL, GROQ_TRANSCRIPTIONS_URL, loadGroqApiKey } from "../core/dictation.js";
+import {
+  DICTATION_MODEL,
+  GROQ_TRANSCRIPTIONS_URL,
+  loadGroqApiKey,
+} from "@kenkaiiii/gg-engine/internal/core/dictation.js";
 import { handleTranscribeBody } from "./dictation-routes.js";
 
 const KEY = "gsk_test0000000000000000000000000000";

@@ -182,9 +182,9 @@ pub(crate) fn read_chat_image(
     Ok(serde_json::json!({ "mediaType": media_type, "data": data }))
 }
 
-/// Image types `open_image_data` will write, mapped to the extension it uses.
-/// The extension comes from this fixed list (never from the caller), so the
-/// webview cannot drop an executable or script into the temp folder.
+/// Image types the app will write, mapped to the extension it uses. The
+/// extension comes from this fixed list (never from the caller), so the
+/// webview cannot pick what kind of file gets written.
 pub(crate) fn image_extension_for(media_type: &str) -> Option<&'static str> {
     match media_type {
         "image/png" => Some("png"),
@@ -379,7 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn open_image_data_only_writes_known_image_extensions() {
+    fn only_known_image_types_get_an_extension() {
         assert_eq!(image_extension_for("image/png"), Some("png"));
         assert_eq!(image_extension_for("image/jpeg"), Some("jpg"));
         assert_eq!(image_extension_for("application/x-sh"), None);

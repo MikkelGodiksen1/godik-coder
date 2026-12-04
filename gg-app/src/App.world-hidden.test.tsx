@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-// GODIK CODER: World is hidden (brand.ts WORLD_ENABLED = false). No entry point
+// GODIK CODER: upstream's World (3D game) is gone. No entry point
 // may show it: not Home's World plate or its New tag, not the usage panel's key.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentState } from "./agent";
-import { WORLD_ENABLED } from "./brand";
 
 mockWindows("main");
 mockIPC(() => new Promise(() => {}));
@@ -54,10 +53,6 @@ const PROGRESS = {
 };
 
 describe("World is hidden in GODIK CODER", () => {
-  it("is switched off", () => {
-    expect(WORLD_ENABLED).toBe(false);
-  });
-
   it("shows no World plate or New tag on Home", async () => {
     mockWindows("main");
     mockIPC((command) => {

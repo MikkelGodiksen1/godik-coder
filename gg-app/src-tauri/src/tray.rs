@@ -296,3 +296,11 @@ pub(crate) fn set_update_available(app: tauri::AppHandle, version: Option<String
 pub(crate) fn set_remote_active(app: tauri::AppHandle, active: bool) {
     update_tray_status(&app, |s| s.remote_active = active);
 }
+
+/// The classic UI has no live-session rows in the tray; the window registry
+/// (`window_sessions`) still reports here, so this is a no-op.
+pub(crate) fn set_tray_windows(
+    _app: &tauri::AppHandle,
+    _windows: Vec<crate::window_sessions::WindowSession>,
+) {
+}

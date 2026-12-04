@@ -1,5 +1,5 @@
-import { CHAT_NAME } from "../core/brand.js";
-import type { AgentSession } from "../core/agent-session.js";
+import { CHAT_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
+import type { AgentSession } from "@kenkaiiii/gg-engine/internal/core/agent-session.js";
 import { createChatAgentSession, type ChatAgentOptions } from "./shared.js";
 
 export const GENERAL_CHAT_AGENT_ID = "general" as const;

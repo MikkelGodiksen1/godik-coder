@@ -48,6 +48,8 @@ use tauri::{
 };
 
 mod auth;
+#[cfg(feature = "bench-control")]
+mod bench_control;
 mod commands;
 mod daemon;
 mod events;
@@ -58,6 +60,9 @@ mod process;
 mod settings;
 mod state;
 mod tray;
+mod window_drag;
+mod window_sessions;
+mod window_zoom;
 mod windows;
 
 use commands::agent_admin::*;
@@ -125,6 +130,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(
@@ -148,6 +154,8 @@ pub fn run() {
         .manage(RestoreTargets::default())
         .manage(AppExiting::default())
         .manage(FocusedWindow::default())
+        .manage(window_sessions::WindowSessions::default())
+        .manage(window_zoom::ZoomState::default())
         .manage(MoveDebounce::default())
         .manage(TrayState::default())
         .manage(TrayIntents::default())
@@ -174,10 +182,12 @@ pub fn run() {
             commands::agent::agent_delete_jiwa,
             commands::agent::agent_progress,
             commands::agent::agent_trophies,
-            commands::poll::agent_poll_get,
-            commands::poll::agent_poll_vote,
+            commands::agent::agent_background_sessions,
+            commands::agent::agent_pr_status,
             commands::agent::agent_keep_awake_get,
             commands::agent::agent_keep_awake_set,
+            commands::agent::agent_session_rename,
+            commands::agent::agent_session_trash,
             commands::agent::agent_usage,
             commands::agent::agent_prompt,
             commands::agent::agent_cancel,
@@ -209,9 +219,17 @@ pub fn run() {
             commands::agent::agent_radio_volume,
             commands::agent::agent_tasks,
             commands::agent::agent_checklist,
+            commands::agent::agent_feature_map,
+            commands::agent::agent_feature_map_act,
+            commands::agent::agent_fix_all_state,
+            commands::agent::agent_fix_all_start,
+            commands::agent::agent_fix_all_control,
             commands::agent::agent_git_overview,
             commands::agent::agent_git_branches,
             commands::agent::agent_git_switch_branch,
+            commands::agent::agent_git_ship_state,
+            commands::agent::agent_git_ship_message,
+            commands::agent::agent_git_ship,
             commands::agent_admin::agent_git_worktrees,
             commands::agent_admin::agent_git_remove_worktree,
             commands::agent::agent_run_tasks,
@@ -266,6 +284,7 @@ pub fn run() {
             commands::live_preview::live_preview_start,
             commands::live_preview::live_preview_stop,
             commands::live_preview::live_preview_status,
+            commands::live_preview::live_preview_pages,
             commands::agent_admin::agent_steroids_status,
             commands::agent_admin::agent_steroids_install,
             commands::agent_admin::agent_mcp_list,
@@ -274,6 +293,12 @@ pub fn run() {
             commands::agent_admin::agent_mcp_login,
             windows::focus_window_by_offset,
             windows::arrange_all,
+            window_sessions::report_window_session,
+            window_sessions::list_window_sessions,
+            window_sessions::focus_window,
+            window_sessions::app_focused,
+            window_zoom::zoom_window,
+            window_drag::begin_window_drag,
             settings::window_restore_target,
             tray::window_tray_intent,
             tray::set_update_available,
@@ -288,7 +313,7 @@ pub fn run() {
             // instances BEFORE spawning any new sidecars — they'd otherwise
             // accumulate forever across launches. Best-effort + logged.
             // Cross-platform: uses `ps` on Unix, PowerShell CIM on Windows.
-            sweep_orphan_sidecars();
+            sweep_orphan_sidecars(None);
             // macOS menu-bar / Windows notification-area presence. Built before
             // the windows so the status item is there even if window restore is
             // slow. Non-fatal: a tray failure must never stop the app launching.
@@ -305,6 +330,8 @@ pub fn run() {
             // single default `main` window. Windows are built in code (not from
             // config) so macOS gets `hidden_title(true)` via the builder.
             restore_or_default_windows(&app.handle().clone())?;
+            #[cfg(feature = "bench-control")]
+            bench_control::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -339,8 +366,10 @@ pub fn run() {
                         });
                     }
                 }
-                // Update peers: the closed window is gone from the reading order.
+                // Update peers: the closed window is gone from the reading order
+                // and from every sidebar's live status.
                 broadcast_window_order(app);
+                window_sessions::remove_window_session(app, window.label());
                 // The last workspace window closed: transient windows (the
                 // whatsnew) must not keep the app alive
                 // on their own, so close them and let the normal quit run.
@@ -399,11 +428,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| {
-            if let RunEvent::ExitRequested { .. } = event {
+            // macOS Cmd+Q ends the loop with `Exit` alone (no `ExitRequested`),
+            // so the quit work runs on whichever arrives first.
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
                 // Mark the quit BEFORE windows start tearing down, so the
                 // Destroyed handlers preserve the snapshot, then write the final
                 // snapshot (current geometry + each window's live cwd/session).
-                app.state::<AppExiting>().0.store(true, Ordering::SeqCst);
+                && app.state::<AppExiting>().begin()
+            {
                 refresh_live_sessions(app);
                 snapshot_workspace(app);
                 // Terminate the daemon's process group once — reaps every

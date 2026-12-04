@@ -587,37 +587,6 @@ export async function getTrophies(): Promise<TrophySnapshot> {
   return invoke<TrophySnapshot>("agent_trophies");
 }
 
-// ── Weekly poll (Home) ───────────────────────────────────────────────────
-
-export interface Poll {
-  id: string;
-  question: string;
-  options: string[];
-  closesAt: number;
-}
-
-/** The open poll as the sidecar sees it. `status` is the poll server's HTTP status (0 = unreachable);
- *  `poll` is null when none is open; `myChoice` is this install's pick. */
-export interface PollState {
-  status: number;
-  poll: Poll | null;
-  counts: number[];
-  total: number;
-  myChoice: number | null;
-  error?: string;
-}
-
-export async function getPoll(): Promise<PollState> {
-  await waitForReady();
-  return invoke<PollState>("agent_poll_get");
-}
-
-/** Vote, or move this install's vote, in the open poll. */
-export async function votePoll(pollId: string, choice: number): Promise<PollState> {
-  await waitForReady();
-  return invoke<PollState>("agent_poll_vote", { pollId, choice });
-}
-
 /** Non-2xx sidecar errors throw from the proxy; also reject a malformed body. */
 function keepAwakeEnabled(result: { enabled?: unknown; error?: unknown }): boolean {
   if (typeof result.enabled === "boolean") return result.enabled;
@@ -1319,6 +1288,10 @@ export interface HistoryEntry {
   };
   /** Where the conversation reopened for its branch. */
   checkoutNotice?: string;
+  /** Ken's engine: the user stopped the run here. The classic UI shows no row for it. */
+  stopped?: { source: string | null };
+  /** Ken's engine: a PR card (Git ship). The classic UI has no PR cards. */
+  prCard?: unknown;
   /** Tool-produced images rendered inline (same as live `images` items),
    *  reconstructed from ImageContent blocks in persisted tool results. */
   toolImages?: Array<{ src: string; path?: string }>;

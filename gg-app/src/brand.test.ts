@@ -18,7 +18,7 @@ const OUTSIDE_SOURCES = import.meta.glob<string>(
   { query: "?raw", import: "default", eager: true },
 );
 const BRAND_FILES = import.meta.glob<string>(
-  ["./brand.ts", "../../packages/ggcoder/src/core/brand.ts"],
+  ["./brand.ts", "../../packages/gg-engine/src/core/brand.ts"],
   { query: "?raw", import: "default", eager: true },
 );
 
@@ -47,14 +47,14 @@ describe("brandText", () => {
 });
 
 describe("brand.ts", () => {
-  it("matches packages/ggcoder/src/core/brand.ts exactly, apart from the header comment", () => {
+  it("matches packages/gg-engine/src/core/brand.ts exactly, apart from the header comment", () => {
     const code = (file: string) =>
       (BRAND_FILES[file] ?? "")
         .split("\n")
         .filter((line) => !line.startsWith("//"))
         .join("\n");
     expect(code("./brand.ts")).toContain("export function brandText");
-    expect(code("./brand.ts")).toBe(code("../../packages/ggcoder/src/core/brand.ts"));
+    expect(code("./brand.ts")).toBe(code("../../packages/gg-engine/src/core/brand.ts"));
     expect(Object.keys(brand).sort()).toContain("APP_NAME");
   });
 });

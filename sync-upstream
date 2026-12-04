@@ -31,7 +31,10 @@ if git merge-base --is-ancestor upstream/main HEAD; then
 fi
 
 echo "Merging upstream/main into main..."
-if ! git merge --no-edit upstream/main; then
+git merge --no-commit --no-ff upstream/main || true
+# Our UI is frozen (GODIK.md, "Frozen UI"): list what Ken changed there, then keep ours.
+node .github/ci/godik-ui-freeze.mjs --upstream upstream/main
+if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
   echo >&2
   echo "STOP: merge conflicts. These files need fixing:" >&2
   git diff --name-only --diff-filter=U | sed 's/^/  - /' >&2
@@ -40,5 +43,6 @@ if ! git merge --no-edit upstream/main; then
   echo "Or give up on this merge with: git merge --abort" >&2
   exit 1
 fi
+git commit --no-edit -q -m "Merge upstream/main into GODIK CODER (UI frozen)"
 
 echo "Done. main now includes upstream/main. Push with: git push origin main"

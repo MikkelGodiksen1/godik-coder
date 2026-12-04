@@ -604,7 +604,13 @@ export function ProviderLoginModal({
         {method === "oauth" && !needCode && (
           <button className="modal-btn primary" disabled={busy} onClick={() => void startOAuth()}>
             {/* OpenAI's sign-in button must read "Continue with ChatGPT". */}
-            {busy ? "Waiting…" : provider.value === "openai" ? "Continue with ChatGPT" : "Continue"}
+            {busy
+              ? "Waiting…"
+              : provider.value === "openai"
+                ? "Continue with ChatGPT"
+                : error
+                  ? "Try again"
+                  : "Continue"}
           </button>
         )}
       </div>

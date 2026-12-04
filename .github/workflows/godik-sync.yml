@@ -3,8 +3,10 @@ name: GODIK Sync upstream
 # Every 6 hours: pick up Ken's newest app release tag (v<version> on
 # KenKaiii/gg-framework) that GODIK CODER hasn't shipped yet, merge it onto
 # main locally (my changes stay on top) and check that our session-manager.ts
-# patch still applies. Then push the candidate to a scratch branch
-# godik-gate/<tag>-<run id> and start godik-gate.yml on it, which runs Ken's
+# patch still applies. Our UI stays frozen: .github/ci/godik-ui-freeze.mjs
+# lists Ken's changes in frozen paths in the run summary (flagging security,
+# CSP, auth and crash fixes to port by hand) and puts ours back. Then push the
+# candidate to a scratch branch godik-gate/<tag>-<run id> and start godik-gate.yml on it, which runs Ken's
 # full CI on that exact commit and only then fast-forwards main, tags
 # godik-v<version>, creates the release and starts godik-release.yml.
 # This workflow never pushes main, tags or releases itself.
@@ -103,11 +105,23 @@ jobs:
           git config user.email "godik-sync@users.noreply.github.com"
           if git merge-base --is-ancestor "$TAG" HEAD; then
             echo "main already contains $TAG."
-          elif ! git merge --no-edit "$TAG" -m "Merge Ken's $TAG into GODIK CODER"; then
-            echo "::error::Merge conflict with $TAG in: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
-            echo "Fix locally: cd godik-coder && ./sync-upstream, resolve as GODIK.md describes, push main, then re-run this workflow." >&2
-            git merge --abort
-            exit 1
+          else
+            # Our UI is frozen (GODIK.md, "Frozen UI"): the merge stops before
+            # committing, the freeze script reports what Ken changed in frozen
+            # paths (run summary) and puts ours back. Only conflicts outside
+            # frozen paths stop the sync.
+            node --test .github/ci/godik-ui-freeze.test.mjs
+            git merge --no-commit --no-ff "$TAG" || true
+            git rev-parse -q --verify MERGE_HEAD >/dev/null || { echo "::error::git merge $TAG did not start"; exit 1; }
+            node .github/ci/godik-ui-freeze.mjs --upstream "$TAG" --summary "$GITHUB_STEP_SUMMARY"
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            if [[ -n "$conflicts" ]]; then
+              echo "::error::Merge conflict with $TAG in: $(tr '\n' ' ' <<<"$conflicts")"
+              echo "Fix locally: cd godik-coder && ./sync-upstream, resolve as GODIK.md describes, push main, then re-run this workflow." >&2
+              git merge --abort
+              exit 1
+            fi
+            git commit --no-edit -q -m "Merge Ken's $TAG into GODIK CODER (UI frozen)"
           fi
           conf="$(node -p 'require("./gg-app/src-tauri/tauri.conf.json").version')"
           [[ "v$conf" == "$TAG" ]] || { echo "::error::After merge tauri.conf.json is $conf but tag is $TAG"; exit 1; }
@@ -118,7 +132,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: steps.pick.outputs.tag != ''
         with:
-          node-version: 22.x
+          node-version: 24.x
           cache: pnpm
 
       - name: Check our Ken-turn patch still holds after the merge
@@ -130,9 +144,10 @@ jobs:
           pnpm --filter @kenkaiiii/gg-ai build
           pnpm --filter @kenkaiiii/gg-agent build
           pnpm --filter @kenkaiiii/gg-core build
-          cd packages/ggcoder
+          pnpm --filter @kenkaiiii/gg-protocol build
+          cd packages/gg-engine
           if ! pnpm exec vitest run src/core/ken-turn-anchor.test.ts; then
-            echo "::error::ken-turn-anchor.test.ts fails after merging ${{ steps.pick.outputs.tag }}. Ken may have fixed the Ken-turn anchor drift upstream: our patch in packages/ggcoder/src/core/session-manager.ts (mapCustomEntriesInFileOrder, repairedCountAfter) should then be dropped. Nothing was pushed or tagged."
+            echo "::error::ken-turn-anchor.test.ts fails after merging ${{ steps.pick.outputs.tag }}. Ken may have fixed the Ken-turn anchor drift upstream: our patch in packages/gg-engine/src/core/session-manager.ts (mapCustomEntriesInFileOrder, repairedCountAfter) should then be dropped. Nothing was pushed or tagged."
             exit 1
           fi
 

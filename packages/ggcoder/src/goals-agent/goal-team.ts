@@ -1,5 +1,5 @@
-import { GOALS_NAME } from "../core/brand.js";
-import type { AgentDefinition } from "../core/agents.js";
+import { GOALS_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
+import type { AgentDefinition } from "@kenkaiiii/gg-engine/internal/core/agents.js";
 
 /**
  * GG Goals' own team: the only agents its workers can be, separate from GG

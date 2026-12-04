@@ -1,10 +1,9 @@
-import { CODER_NAME, MAKER_NAME } from "../core/brand.js";
+import { CODER_NAME, MAKER_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import chalk from "chalk";
-import { log } from "@kenkaiiii/gg-core";
+import { log, getModel } from "@kenkaiiii/gg-core";
 import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 import type { Provider } from "@kenkaiiii/gg-ai";
-import { getModel } from "../core/model-registry.js";
 import type { CompletedItem } from "./App.js";
 import { HOOK_TONE_COLOR, isPanelReplacedToolItem, type HookTone } from "./app-items.js";
 import type { PasteInfo } from "./components/InputArea.js";
@@ -61,7 +60,10 @@ import {
   presentThemeTransition,
 } from "./transcript/presentation.js";
 import { toolTonePalette } from "./transcript/tool-presentation.js";
-import { editTargetLabel, editTargetPaths } from "../tools/edit-targets.js";
+import {
+  editTargetLabel,
+  editTargetPaths,
+} from "@kenkaiiii/gg-engine/internal/tools/edit-targets.js";
 
 const LOGO_LINES = [
   " ██████╗  ██████╗ ",

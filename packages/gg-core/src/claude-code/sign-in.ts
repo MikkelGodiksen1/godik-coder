@@ -1,5 +1,6 @@
 import type { AuthStorage } from "../auth-storage.js";
 import { log } from "../logger.js";
+import { assertKeychainReachable } from "./keychain.js";
 import type { OAuthLoginCallbacks } from "../oauth/types.js";
 import {
   claudeCodeAuthStatus,
@@ -25,6 +26,8 @@ export async function signInWithClaudeCode(
   callbacks: OAuthLoginCallbacks,
   opts: ClaudeCodeSignInOptions = {},
 ): Promise<ClaudeCodeAuthStatus> {
+  // GODIK CODER: fail before downloading anything when the login has nowhere to go.
+  await assertKeychainReachable();
   if (!opts.binary && !resolveClaudeCodeBinary(opts)) {
     callbacks.onStatus("Downloading Claude Code (one time)…");
     await ensureClaudeCodeBinary({

@@ -1,7 +1,10 @@
-import { CODER_NAME, MAKER_NAME } from "../core/brand.js";
+import { CODER_NAME, MAKER_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import chalk from "chalk";
 import { readFile } from "node:fs/promises";
-import { SessionManager, type SessionInfo } from "../core/session-manager.js";
+import {
+  SessionManager,
+  type SessionInfo,
+} from "@kenkaiiii/gg-engine/internal/core/session-manager.js";
 import { renderLogoBlock } from "../cli/shared.js";
 
 const PRIMARY = "#a78bfa";

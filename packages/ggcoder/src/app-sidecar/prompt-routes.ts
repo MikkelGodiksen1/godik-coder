@@ -1,4 +1,9 @@
-import { CHAT_NAME, CODER_NAME, MENTOR_NAME, MOTION_NAME } from "../core/brand.js";
+import {
+  CHAT_NAME,
+  CODER_NAME,
+  MENTOR_NAME,
+  MOTION_NAME,
+} from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import type http from "node:http";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -9,28 +14,36 @@ import {
   shouldStartAutopilotCycle,
   extractTurnToolCalls,
   isMechanicalOnlyTurn,
-} from "../core/autopilot-gate.js";
-import { PROMPT_COMMANDS } from "../core/prompt-commands.js";
-import { log } from "../core/logger.js";
+} from "@kenkaiiii/gg-engine/internal/core/autopilot-gate.js";
+import { PROMPT_COMMANDS } from "@kenkaiiii/gg-engine/internal/core/prompt-commands.js";
+import { log } from "@kenkaiiii/gg-core";
 import { readBody, json } from "./http.js";
 import { MAX_PROMPT_BODY_BYTES } from "../utils/http-body.js";
 import { type AppAttachment, prepareAttachments } from "./attachments.js";
-import { getModel } from "../core/model-registry.js";
+import { getModel } from "@kenkaiiii/gg-core";
 import { saveAutopilot } from "./app-settings.js";
-import { MENTOR_ORDER_MAX_CHARS } from "../core/mentor-order.js";
-import { orderReviewingPlan } from "../core/plan-handoff.js";
-import { appendAutopilotRule, normalizeRuleLine } from "../core/autopilot-rule-suggestions.js";
+import { MENTOR_ORDER_MAX_CHARS } from "@kenkaiiii/gg-engine/internal/core/mentor-order.js";
+import { orderReviewingPlan } from "@kenkaiiii/gg-engine/internal/core/plan-handoff.js";
+import {
+  appendAutopilotRule,
+  normalizeRuleLine,
+} from "@kenkaiiii/gg-engine/internal/core/autopilot-rule-suggestions.js";
 import { lastAssistantText, buildKenContext } from "./ken-context.js";
-import { buildGoalBoard } from "../core/goal-board.js";
-import { goalsRoot } from "../core/goals-store.js";
+import { buildGoalBoard } from "@kenkaiiii/gg-engine/internal/core/goal-board.js";
+import { goalsRoot } from "@kenkaiiii/gg-engine/internal/core/goals-store.js";
 import { keepAwake } from "./keep-awake.js";
 import type { SessionRouteContext } from "./route-context.js";
-import { mentionedPaths, slashCommandName } from "../core/trophies/engine.js";
+import { parsePrAnswer } from "./pr-card.js";
+import {
+  mentionedPaths,
+  slashCommandName,
+} from "@kenkaiiii/gg-engine/internal/core/trophies/engine.js";
 import {
   buildLivePreviewPrompt,
   livePreviewChip,
   parseLivePreviewMeta,
-} from "../core/live-preview.js";
+} from "@kenkaiiii/gg-engine/internal/core/live-preview.js";
+import type { SlashCommandInfo } from "@kenkaiiii/gg-protocol";
 
 /** Longest client-chosen prompt id the sidecar echoes back; longer ones are replaced. */
 const MAX_PROMPT_ID_LENGTH = 128;
@@ -127,22 +140,22 @@ export function handlePromptRoutes(
     // Workflow commands with agent functionality: built-in prompt templates +
     // the user's own `.gg/commands/*.md`.
     void (async () => {
-      const builtins = PROMPT_COMMANDS.map((c) => ({
+      const builtins = PROMPT_COMMANDS.map((c): SlashCommandInfo => ({
         name: c.name,
         aliases: c.aliases,
         description: c.description,
-        source: "built-in" as const,
+        source: "built-in",
       }));
       // Registry commands have dedicated app controls (folders: the More
       // panel's Add folder / Remove folder) or are TUI-only, so none are listed.
       const custom = (await ctx.session.loadCustomCommands())
         // A custom command can't shadow a built-in name.
         .filter((c) => !PROMPT_COMMANDS.some((b) => b.name === c.name))
-        .map((c) => ({
+        .map((c): SlashCommandInfo => ({
           name: c.name,
-          aliases: [] as string[],
+          aliases: [],
           description: c.description,
-          source: "custom" as const,
+          source: "custom",
         }));
       json(res, 200, { commands: [...builtins, ...custom] });
     })();
@@ -157,6 +170,12 @@ export function handlePromptRoutes(
     void readBody(req, res, MAX_PROMPT_BODY_BYTES)
       .then(async (raw) => {
         if (raw === null) return;
+        // Not queued as steering: it would land in whatever fix the run is making.
+        const held = await ctx.fixAllHolds();
+        if (held) {
+          json(res, 409, { error: "fix_all_running", message: held });
+          return;
+        }
         let text: string;
         let attachments: AppAttachment[];
         let meta:
@@ -167,6 +186,7 @@ export function handlePromptRoutes(
               planRevision?: boolean;
               promptId?: unknown;
               livePreview?: unknown;
+              prAnswer?: unknown;
             }
           | undefined;
         try {
@@ -180,6 +200,7 @@ export function handlePromptRoutes(
               planRevision?: boolean;
               promptId?: unknown;
               livePreview?: unknown;
+              prAnswer?: unknown;
             };
           };
           text = body.text ?? "";
@@ -196,14 +217,36 @@ export function handlePromptRoutes(
         // Live preview: the agent gets the picked element and short-reply rules,
         // while every transcript shows only the typed words (core/live-preview.ts).
         const livePreview = parseLivePreviewMeta(meta?.livePreview);
+        const prAnswer = parsePrAnswer(meta?.prAnswer);
         const typed = text;
         if (livePreview) text = buildLivePreviewPrompt(text, livePreview, ctx.cwd);
+        const images = attachments.flatMap((a) =>
+          a.kind === "image" && typeof a.data === "string"
+            ? [
+                `data:${/^image\/[\w.+-]+$/.test(a.mediaType) ? a.mediaType : "image/png"};base64,${a.data}`,
+              ]
+            : [],
+        );
+        const chips = attachments.flatMap((a) =>
+          a.kind === "image"
+            ? []
+            : [
+                {
+                  kind: a.kind === "video" ? "video" : "file",
+                  name: typeof a.name === "string" ? a.name : "attachment",
+                },
+              ],
+        );
         const announceLivePreview = (queued: boolean): void => {
-          if (!livePreview) return;
+          // The app's own preview panel shows its message itself; this is for the browser chat.
+          if (!livePreview || livePreview.inApp) return;
           ctx.broadcast("live_preview_prompt", {
             text: typed,
             element: livePreview.element ? livePreviewChip(livePreview.element) : null,
             queued,
+            // Like the app's own bubble: images as thumbnails, other files as name chips.
+            ...(images.length > 0 ? { images } : {}),
+            ...(chips.length > 0 ? { attachments: chips } : {}),
           });
         };
         // Before the run checks below, so the run claim stays synchronous with them.
@@ -246,6 +289,8 @@ export function handlePromptRoutes(
         }
         // `runClaim` covers the gap before `runAgent` flips `running`: a
         // prompt arriving in that window must queue, not start a second run.
+        // Sent from a PR card: that card moves after this run's reply.
+        if (prAnswer) ctx.prCards.note(prAnswer.url, prAnswer.answer);
         if (ctx.running || ctx.runClaim.active || ctx.autopilotActive) {
           // Queue prompts as mid-run steering (mirrors the CLI). Also queue while
           // an autopilot cycle is active but between injected runs (build idle,
@@ -342,6 +387,7 @@ export function handlePromptRoutes(
         // the command chip.
         if (
           expandsToTemplate ||
+          prAnswer ||
           (meta && (meta.kenSent === true || Array.isArray(meta.enhancements)))
         ) {
           void ctx.session
@@ -351,6 +397,7 @@ export function handlePromptRoutes(
                 ...(expandsToTemplate ? { command: text.trim() } : {}),
                 ...(meta?.kenSent === true ? { kenSent: true } : {}),
                 ...(Array.isArray(meta?.enhancements) ? { enhancements: meta.enhancements } : {}),
+                ...(prAnswer ? { prAnswer } : {}),
               },
               1,
             )

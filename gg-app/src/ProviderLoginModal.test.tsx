@@ -311,3 +311,36 @@ describe("ProviderLoginModal — first ChatGPT sign-in", () => {
     expect(onClose).toHaveBeenCalled();
   });
 });
+
+describe("ProviderLoginModal — Claude sign-in errors", () => {
+  const ANTHROPIC: AuthProvider = {
+    value: "anthropic",
+    label: "Anthropic",
+    description: "Claude",
+    methods: ["oauth"],
+    connected: false,
+    connectedMethods: [],
+  };
+
+  it("shows why the keychain stopped sign-in and offers Try again", async () => {
+    let listener: ((e: SidecarEvent) => void) | undefined;
+    vi.mocked(subscribe).mockImplementation((fn) => {
+      listener = fn as (e: SidecarEvent) => void;
+      return () => {};
+    });
+    vi.mocked(authOAuthStart).mockResolvedValue(undefined);
+    render(<ProviderLoginModal provider={ANTHROPIC} onClose={vi.fn()} onChanged={vi.fn()} />);
+    const connect = screen.queryAllByRole("button", { name: "Connect" })[0];
+    if (connect) fireEvent.click(connect);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(authOAuthStart).toHaveBeenCalledTimes(1));
+    const message =
+      "Your Mac's login keychain can't be reached (A default keychain could not be found.). Claude keeps its login there, so nothing was started and your keychain was not changed. Open Keychain Access, make sure your login keychain is there and unlocked, then try again.";
+    await act(async () => {
+      listener!({ type: "auth_error", data: { provider: "anthropic", message } } as SidecarEvent);
+    });
+    expect(screen.getByText(message)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(authOAuthStart).toHaveBeenCalledTimes(2));
+  });
+});

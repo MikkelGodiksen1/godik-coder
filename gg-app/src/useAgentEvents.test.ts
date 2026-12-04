@@ -141,6 +141,31 @@ function setup(
 }
 
 describe("useAgentEvents", () => {
+  it("ignores Ken's run_stopped after the cancelled run_end", () => {
+    const { hook, deps, getState, setRunning } = setup();
+    const onRunEnd = vi.fn<NonNullable<AgentEventsDeps["onRunEnd"]>>();
+    deps.onRunEnd = onRunEnd;
+    hook.rerender();
+    act(() => hook.result.current.handleEvent(ev("run_start", {})));
+    act(() => hook.result.current.handleEvent(ev("run_end", { cancelled: true })));
+    act(() => hook.result.current.handleEvent(ev("run_stopped", { source: "button" })));
+    expect(onRunEnd).toHaveBeenCalledTimes(1);
+    expect(setRunning).toHaveBeenLastCalledWith(false);
+    expect(getState()?.running).toBe(false);
+  });
+
+  it("ends a still-open run as cancelled when run_stopped arrives without run_end", () => {
+    const { hook, deps, getState, setRunning } = setup();
+    const onRunEnd = vi.fn<NonNullable<AgentEventsDeps["onRunEnd"]>>();
+    deps.onRunEnd = onRunEnd;
+    hook.rerender();
+    act(() => hook.result.current.handleEvent(ev("run_start", {})));
+    act(() => hook.result.current.handleEvent(ev("run_stopped", { source: "button" })));
+    expect(onRunEnd).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "cancelled" }));
+    expect(setRunning).toHaveBeenLastCalledWith(false);
+    expect(getState()?.running).toBe(false);
+  });
+
   it("shows a live preview message as a user bubble with the picked element", () => {
     const { hook, getItems } = setup();
     act(() =>
