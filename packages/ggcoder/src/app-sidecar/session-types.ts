@@ -1,15 +1,17 @@
 import type http from "node:http";
-import type { AgentSession } from "../core/agent-session.js";
+import type { AgentSession } from "@kenkaiiii/gg-engine/internal/core/agent-session.js";
 import type { ChatAgentId } from "../chat-agents/index.js";
 import type { ChildProcess } from "node:child_process";
-import type { PullPhase } from "../hf-pull.js";
+import type { RunOutcome } from "@kenkaiiii/gg-engine/internal/core/session-manager.js";
+import type { HfPullState, WorkspaceMode } from "@kenkaiiii/gg-protocol";
+import type { FixAllRunner } from "./fix-all-runner.js";
 
 export interface SseClient {
   id: number;
   res: http.ServerResponse;
 }
 
-export type WorkspaceMode = "code" | "chat" | "motion";
+export type { WorkspaceMode };
 
 /** Unknown or missing modes fall back to the coding agent. */
 export function parseWorkspaceMode(value: unknown): WorkspaceMode {
@@ -37,22 +39,28 @@ export interface SessionContext {
   stopBackgroundProcesses: () => void;
   /** Working right now: a run in progress, or a worker still on a task. */
   isBusy: () => boolean;
+  /** How the latest run ended; null before any run, or while one is in progress. */
+  lastRunOutcome: () => RunOutcome | null;
+  /**
+   * Holds state only in memory that closing it would lose: a plan awaiting
+   * review, plan mode, an accepted plan in progress, Ken replying, an open
+   * question, or `!` output waiting for the next message.
+   */
+  holdsState: () => boolean;
+  /** Waiting on the user: a plan to review or an open question. */
+  awaitsUser: () => boolean;
   /**
    * The folder this window reads git state from (a Goal window: its project
    * folder, not the goal folder). Absent for contexts without git state.
    */
   gitDir?: () => string;
+  /** The project it belongs to when it works in a GG-made worktree of it, else null. */
+  ggWorktreeOf?: () => string | null;
+  /** Its Fix all runner (code windows on a project), or null. */
+  fixAll?: () => FixAllRunner | null;
 }
 
-export interface HfPullState {
-  repo: string;
-  model: string;
-  tag: string | null;
-  file: string;
-  sizeBytes: number;
-  phase: PullPhase;
-  percent: number;
-  detail?: string;
-  error?: string;
+/** The sidecar's running `ollama pull`: the wire state plus its process. */
+export interface HfPullJob extends HfPullState {
   child: ChildProcess | null;
 }

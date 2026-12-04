@@ -35,7 +35,9 @@ describe("Ken prompt block", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /send to gc/i }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("Add a retry to the upload"));
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /sent/i }).disabled).toBe(true);
+    // Sent: a status line takes the button's place, so it can't fire twice.
+    expect(screen.getByRole("status").textContent).toContain("Sent to GC");
+    expect(screen.queryByRole("button", { name: /send to gc/i })).toBeNull();
   });
 
   it("re-enables the button when the App handler reports a failed send", async () => {
@@ -59,9 +61,9 @@ describe("Ken prompt block", () => {
         <Markdown>{PROMPT}</Markdown>
       </PromptSentProvider>,
     );
-    const button = screen.getByRole<HTMLButtonElement>("button", { name: /sent/i });
-    expect(button.textContent).toBe("Sent");
-    expect(button.disabled).toBe(true);
+    // Sent: a status line takes the button's place, so it can't fire again.
+    expect(screen.getByRole("status").textContent).toContain("Sent to GC");
+    expect(screen.queryByRole("button", { name: /send to gc/i })).toBeNull();
   });
 
   it("stays Send when only a different prompt was sent", () => {
@@ -95,8 +97,8 @@ describe("Ken prompt block", () => {
     );
     await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
     await Promise.resolve();
-    const button = screen.getByRole<HTMLButtonElement>("button", { name: /sent/i });
-    expect(button.textContent).toBe("Sent");
-    expect(button.disabled).toBe(true);
+    // Sent: a status line takes the button's place, so it can't fire again.
+    expect(screen.getByRole("status").textContent).toContain("Sent to GC");
+    expect(screen.queryByRole("button", { name: /send to gc/i })).toBeNull();
   });
 });

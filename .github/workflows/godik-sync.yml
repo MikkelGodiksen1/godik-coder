@@ -118,7 +118,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: steps.pick.outputs.tag != ''
         with:
-          node-version: 22.x
+          node-version: 24.x
           cache: pnpm
 
       - name: Check our Ken-turn patch still holds after the merge
@@ -130,9 +130,10 @@ jobs:
           pnpm --filter @kenkaiiii/gg-ai build
           pnpm --filter @kenkaiiii/gg-agent build
           pnpm --filter @kenkaiiii/gg-core build
-          cd packages/ggcoder
+          pnpm --filter @kenkaiiii/gg-protocol build
+          cd packages/gg-engine
           if ! pnpm exec vitest run src/core/ken-turn-anchor.test.ts; then
-            echo "::error::ken-turn-anchor.test.ts fails after merging ${{ steps.pick.outputs.tag }}. Ken may have fixed the Ken-turn anchor drift upstream: our patch in packages/ggcoder/src/core/session-manager.ts (mapCustomEntriesInFileOrder, repairedCountAfter) should then be dropped. Nothing was pushed or tagged."
+            echo "::error::ken-turn-anchor.test.ts fails after merging ${{ steps.pick.outputs.tag }}. Ken may have fixed the Ken-turn anchor drift upstream: our patch in packages/gg-engine/src/core/session-manager.ts (mapCustomEntriesInFileOrder, repairedCountAfter) should then be dropped. Nothing was pushed or tagged."
             exit 1
           fi
 

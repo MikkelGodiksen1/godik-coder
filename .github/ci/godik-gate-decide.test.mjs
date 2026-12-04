@@ -88,7 +88,7 @@ test("macOS app cancelled with no runner -> blocked", () => {
 test("Windows test failure -> blocked", () => {
   const verdict = decide(load("41522435889-attempt2.json"));
   assert.equal(verdict.ok, false);
-  assert.deepEqual(verdict.reasons, ["windows-latest · node 22.x: failure"]);
+  assert.deepEqual(verdict.reasons, ["windows-latest · node 24.x: failure"]);
 });
 
 test("required job missing -> blocked", () => {
@@ -143,7 +143,7 @@ test("blocked summary says nothing was pushed", () => {
     tag: "v1",
   });
   assert.match(summary, /BLOCKED: nothing was pushed\. main, tags and releases are untouched\./);
-  assert.match(summary, /\| \[windows-latest · node 22\.x\]\(https:/);
+  assert.match(summary, /\| \[windows-latest · node 24\.x\]\(https:/);
 });
 
 test("decide job checks out the run commit, not the sha input", () => {

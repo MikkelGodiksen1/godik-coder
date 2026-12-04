@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { InfoIcon, CheckCircleIcon, WarningIcon, XCircleIcon, XIcon } from "@phosphor-icons/react";
+import { PixelIcon, type PixelIconName } from "./PixelIcon";
 import { theme } from "./theme";
 import {
   subscribeToasts,
@@ -13,18 +13,19 @@ import {
 // The .toast-out duration: equal to `--dur-toast-out` in App.css; scripts/motion-tokens.test.mjs enforces it.
 const EXIT_MS = 260;
 
+// The Studio's greys: the icon's shape says the kind; problems read brighter.
 const TONE_COLOR: Record<ToastTone, string> = {
-  info: theme.primary,
-  success: theme.success,
-  warning: theme.warning,
-  error: theme.error,
+  info: theme.textSecondary,
+  success: theme.textSecondary,
+  warning: theme.text,
+  error: theme.text,
 };
 
-const TONE_ICON: Record<ToastTone, React.ComponentType<{ size?: number }>> = {
-  info: InfoIcon,
-  success: CheckCircleIcon,
-  warning: WarningIcon,
-  error: XCircleIcon,
+const TONE_ICON: Record<ToastTone, PixelIconName> = {
+  info: "info",
+  success: "check",
+  warning: "warn",
+  error: "error",
 };
 
 /**
@@ -97,7 +98,6 @@ export function Toaster(): React.ReactElement {
       </div>
       {rendered.map((t) => {
         const color = TONE_COLOR[t.tone];
-        const Icon = TONE_ICON[t.tone];
         return (
           // Hovering or focusing a toast holds its countdown so it can be read.
           <div
@@ -122,11 +122,23 @@ export function Toaster(): React.ReactElement {
                 display: "inline-flex",
               }}
             >
-              <Icon size={14} />
+              <PixelIcon name={TONE_ICON[t.tone]} />
             </span>
             <span className="toast-msg">{t.message}</span>
+            {t.action && (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={() => {
+                  t.action?.onClick();
+                  dismissToast(t.id);
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
             <button className="toast-close" aria-label="Dismiss" onClick={() => dismissToast(t.id)}>
-              <XIcon size={13} />
+              <PixelIcon name="close" />
             </button>
           </div>
         );

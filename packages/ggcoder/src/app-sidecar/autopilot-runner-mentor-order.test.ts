@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { createAutopilotRunner, type AutopilotRunnerContext } from "./autopilot-runner.js";
-import { buildPlanRevisionPrompt, frameAutopilotInjection } from "../core/autopilot-cycle.js";
+import {
+  buildPlanRevisionPrompt,
+  frameAutopilotInjection,
+} from "@kenkaiiii/gg-engine/internal/core/autopilot-cycle.js";
 import {
   MentorOrders,
   PLAN_DECIDED_BY_USER_REASON,
   PLAN_NOT_APPROVED_ORDER_REASON,
   planHumanOrderReason,
   type MentorOrderResult,
-} from "../core/mentor-order.js";
-import { RunClaim } from "../core/run-claim.js";
+} from "@kenkaiiii/gg-engine/internal/core/mentor-order.js";
+import { RunClaim } from "@kenkaiiii/gg-engine/internal/core/run-claim.js";
 
 /**
  * GODIK CODER — a Mentor-ordre given against a submitted plan runs through the
@@ -92,6 +95,9 @@ function harness(opts: {
     },
     persistAutopilotMarker: async () => {},
     persistAppMarker: async () => {},
+    // Read by the plan accept's session_reset (title and file).
+    getSessionPreview: () => "",
+    getState: () => ({ sessionPath: "" }),
   };
   const ctx = {
     autopilotReviewing: false,

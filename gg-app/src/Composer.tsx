@@ -1,17 +1,24 @@
-import type { Dispatch, MutableRefObject, ReactNode, RefObject, SetStateAction } from "react";
-import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "@phosphor-icons/react";
+import type { StopSource } from "./run-stopped";
+import {
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { ShellCommandMenu } from "./ShellCommandMenu";
 import { CODER_NAME, MENTOR_NAME } from "./brand";
 import type { ShellSuggestion } from "./agent";
+import { openImage } from "./ImageViewer";
 import {
   cancelKen,
-  openImageDataUrl,
   prewarmCache,
   type FileHit,
   type SlashCommand,
   type WorkspaceMode,
 } from "./agent";
-import { AttachmentBar } from "./AttachmentBar";
+import { AttachmentBar, PickedElementBar, type PickedChip } from "./AttachmentBar";
 import type { PendingAttachment } from "./attachments";
 import type { Dictation } from "./useDictation";
 import { EnhanceDissolve } from "./EnhanceDissolve";
@@ -25,6 +32,8 @@ import { SlashMenu } from "./SlashMenu";
 import { theme } from "./theme";
 import { WorkingBeam } from "./WorkingBeam";
 import { sendKeyAction } from "./send-key";
+import { SendGlyph } from "./SendGlyph";
+import { DecodeText } from "./AsciiDecode";
 
 export interface ComposerProps {
   workspaceMode: WorkspaceMode;
@@ -64,6 +73,9 @@ export interface ComposerProps {
   removeMentionChip: (p: string) => void;
   /** Bumped by every send; the strips a send clears leave in that same commit. */
   sendCount: number;
+  /** An element picked in the preview panel, sent with the next message. */
+  picked?: PickedChip | null;
+  onRemovePicked?: () => void;
   enhanceAnim: { oldText: string; newText: string | null } | null;
   onEnhanceAnimDone: () => void;
   enhancement: DraftEnhancement | null;
@@ -86,8 +98,8 @@ export interface ComposerProps {
   setHistoryIndex: Dispatch<SetStateAction<number | null>>;
   navigateHistory: (dir: -1 | 1, el: HTMLTextAreaElement) => boolean;
   submit: () => void;
-  requestCancel: () => void;
-  // Replaces the attach button (the live preview puts its element picker here).
+  requestCancel: (source: StopSource) => void;
+  // An extra button after the attach button (the live preview's element picker).
   leadAction?: ReactNode;
   /** Push-to-dictate (macOS Ctrl+Z); absent where it isn't bound. */
   dictation?: Dictation;
@@ -152,6 +164,8 @@ export function Composer({
   mentionedPaths,
   removeMentionChip,
   sendCount,
+  picked = null,
+  onRemovePicked,
   enhanceAnim,
   onEnhanceAnimDone,
   enhancement,
@@ -178,6 +192,7 @@ export function Composer({
   const keyAction = sendKeyAction({ shellMode, running, kenRunning, autopilotReviewing });
   const stopping = keyAction !== "send";
   const dictationPhase = dictation?.phase ?? "idle";
+  const [enhanceStir, setEnhanceStir] = useState(0);
   return (
     <div
       ref={composerRef}
@@ -224,35 +239,26 @@ export function Composer({
           />
         )}
       </FloatingSurface>
+      <PickedElementBar picked={picked} onRemove={() => onRemovePicked?.()} sendCount={sendCount} />
       <AttachmentBar
         attachments={attachments}
         onRemove={removeAttachment}
-        onOpenImage={(src) => void openImageDataUrl(src)}
+        onOpenImage={(src, from) => openImage(src, from)}
         sendCount={sendCount}
       />
       <ReferencedFiles paths={mentionedPaths} onRemove={removeMentionChip} sendCount={sendCount} />
       <div className="inputrow">
-        {leadAction ?? (
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              style={{ display: "none" }}
-              onChange={(e) => {
-                if (e.target.files) void addFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <button
-              className="icon-circle"
-              title="Attach files"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <PaperclipIcon size={15} />
-            </button>
-          </>
-        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          style={{ display: "none" }}
+          onChange={(e) => {
+            if (e.target.files) void addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        {leadAction}
         <div className="input-stack">
           {enhanceAnim && (
             <EnhanceDissolve
@@ -385,7 +391,7 @@ export function Composer({
               } else if (e.key === "Escape") {
                 // Escape stops whatever the send key would stop.
                 if (slashOpen) setInput("");
-                else if (keyAction === "stop-run" && !cancelling) requestCancel();
+                else if (keyAction === "stop-run" && !cancelling) requestCancel("esc");
                 else if (keyAction === "stop-ken") void cancelKen();
               }
             }}
@@ -432,17 +438,33 @@ export function Composer({
               className={`key key-sm enhance-key${enhancing ? " enhancing" : ""}`}
               data-visible={enhanceHintVisible || undefined}
               title="Rewrite your prompt with clearer wording and the right terms"
+              aria-label={enhancing ? "Enhancing\u2026" : "Enhance"}
+              onPointerEnter={() => setEnhanceStir((n) => n + 1)}
               disabled={enhancing || !enhanceHintVisible}
               aria-hidden={!enhanceHintVisible}
               tabIndex={enhanceHintVisible ? undefined : -1}
               onClick={() => void runEnhance()}
             >
-              {enhancing ? "Enhancing\u2026" : "Enhance"}
+              {/* It decodes in each time it shows, and stirs under the pointer:
+                  a rewrite, in the enhancer's own glyphs. The hidden copy holds
+                  the key's width, so the glyphs never move it out from under
+                  the pointer. */}
+              <span className="enhance-label" key={String(enhanceHintVisible)}>
+                <span className="enhance-sizer" aria-hidden="true">
+                  {enhancing ? "Enhancing\u2026" : "Enhance"}
+                </span>
+                <DecodeText
+                  className="enhance-text"
+                  stir={enhanceStir}
+                  text={enhancing ? "Enhancing\u2026" : "Enhance"}
+                />
+              </span>
             </button>
           )}
           {/* A command runs alongside the agent, so mid-run this is Run, not Stop. */}
           <button
-            className={`icon-circle icon-circle-primary${stopping ? " icon-circle-stop" : ""}`}
+            className={`icon-circle icon-circle-primary send-key${stopping ? " icon-circle-stop" : ""}`}
+            data-armed={(!stopping && !sendDisabled) || undefined}
             title={
               shellMode
                 ? "Run command"
@@ -457,12 +479,12 @@ export function Composer({
             aria-label={shellMode ? "Run command" : undefined}
             disabled={shellMode ? sendDisabled : cancelling || (!stopping && sendDisabled)}
             onClick={() => {
-              if (keyAction === "stop-run") requestCancel();
+              if (keyAction === "stop-run") requestCancel("button");
               else if (keyAction === "stop-ken") void cancelKen();
               else submit();
             }}
           >
-            {stopping ? <SquareIcon size={12} weight="fill" /> : <ArrowUpIcon size={16} />}
+            <SendGlyph sendCount={sendCount} />
           </button>
         </div>
       </div>

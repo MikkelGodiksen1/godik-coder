@@ -9,7 +9,7 @@ import {
   KEN_TURN_CUSTOM_KIND,
   SessionManager,
   type SessionEntry,
-} from "../core/session-manager.js";
+} from "@kenkaiiii/gg-engine/internal/core/session-manager.js";
 import type { SessionRouteContext } from "./route-context.js";
 
 // The digest itself is covered by ken-context tests; here it's a fixed string
@@ -18,7 +18,9 @@ vi.mock("./ken-context.js", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   buildKenContext: vi.fn(async () => "DIGEST"),
 }));
-vi.mock("../core/goal-board.js", () => ({ buildGoalBoard: vi.fn(async () => "") }));
+vi.mock("@kenkaiiii/gg-engine/internal/core/goal-board.js", () => ({
+  buildGoalBoard: vi.fn(async () => ""),
+}));
 vi.mock("./keep-awake.js", () => ({ keepAwake: { acquire: () => () => {} } }));
 
 const { handlePromptRoutes } = await import("./prompt-routes.js");

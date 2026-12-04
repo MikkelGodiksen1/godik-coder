@@ -1,8 +1,8 @@
-import { CODER_NAME, MAKER_NAME } from "../core/brand.js";
+import { CODER_NAME, MAKER_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import chalk from "chalk";
 import type { Provider } from "@kenkaiiii/gg-ai";
 import { renderLogoBlock } from "../cli/shared.js";
-import { AUTH_PROVIDERS } from "../core/auth-providers.js";
+import { AUTH_PROVIDERS } from "@kenkaiiii/gg-core";
 
 // Defaults — ggcoder branding. ggeditor passes its own palette.
 const DEFAULT_GRADIENT = [

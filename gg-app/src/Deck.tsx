@@ -21,7 +21,7 @@ import { CIIndicator } from "./CIIndicator";
 import { PanelHead } from "./DeckPanelHead";
 import { useDeckEscape } from "./deck-escape";
 import { EmbeddedModal } from "./modal-embed";
-import { Icon } from "./icons";
+import { PixelIcon } from "./PixelIcon";
 import { modelDisplayName } from "./model-name";
 import { ModelPanel, type SecondAgent } from "./ModelPanel";
 import {
@@ -36,6 +36,7 @@ import { toast } from "./toast";
 import { TrophiesPanel } from "./TrophiesPanel";
 import { useRadio, type Radio } from "./useRadio";
 import { pluralize } from "./workspace-title";
+import { RowsSkeleton } from "./Skeleton";
 
 /** Matches the sidecar's fetch limit (utils/git-overview.ts). */
 const GITHUB_ITEM_LIMIT = 20;
@@ -127,6 +128,8 @@ export interface DeckProps {
    * resuming its conversation. Undefined where a window can't move (Goals).
    */
   onMoveToWorktree?: (path: string, sessionPath: string | null) => Promise<void>;
+  /** Attach files to the next message: the footer's first key. */
+  onAttach?: () => void;
 }
 
 /**
@@ -273,6 +276,7 @@ function Rail({
   maxGas,
   mentorOrder,
   menu,
+  onAttach,
 }: DeckProps & {
   radio: Radio;
   toggle: (id: DeckPanelId, event: React.MouseEvent<HTMLElement>) => void;
@@ -294,15 +298,27 @@ function Rail({
 
   return (
     <div className="deck-rail" aria-label="Readouts">
+      {onAttach && (
+        <button
+          type="button"
+          className="key rail-key key-icon attach-key"
+          title="Attach files"
+          aria-label="Attach files"
+          onClick={onAttach}
+        >
+          <PixelIcon name="clip" />
+        </button>
+      )}
       {showGit && branch && (
         <button
           type="button"
           className="key rail-key branch-key"
-          title={`${branch}${dirty ? ` · ${pluralize(dirty, "uncommitted file", "uncommitted files")}` : " · clean"}`}
+          title={`${branch}\n${dirty ? pluralize(dirty, "uncommitted file", "uncommitted files") : "No uncommitted changes"}`}
+          data-tip="split"
           aria-label={`Branch ${branch}${dirty ? `, ${dirty} uncommitted` : ", clean"}`}
           {...key("git")}
         >
-          <Icon name="git-branch" size={15} />
+          <PixelIcon name="branch" />
           <span className="rail-label">{branch}</span>
         </button>
       )}
@@ -318,7 +334,7 @@ function Rail({
           )}
           {...key("bg")}
         >
-          <Icon name="terminal" size={15} />
+          <PixelIcon name="prompt" />
           <span className="well">{runningTasks}</span>
         </button>
       )}
@@ -368,7 +384,7 @@ function Rail({
           aria-label="More"
           {...key("more")}
         >
-          <Icon name="more-horiz" size={16} />
+          <PixelIcon name="dots" />
         </button>
       )}
       {mentor && (
@@ -420,7 +436,17 @@ function Rail({
       <button
         type="button"
         className="key rail-key model-key"
-        title={`${state?.model ? modelName : "Model"}${levels.length ? ` · thinking ${thinkingLabel(state?.thinkingLevel).toLowerCase()}` : ""}${modelBilling ? ` · ${modelBilling.detail}` : ""}${second ? ` · ${second.name}: ${second.following ? `follows ${second.followLabel}` : modelDisplayName(models, second.model)}` : ""}`}
+        title={[
+          state?.model ? modelName : "Model",
+          levels.length ? `Thinking ${thinkingLabel(state?.thinkingLevel).toLowerCase()}` : "",
+          modelBilling?.detail ?? "",
+          second
+            ? `${second.name}: ${second.following ? `follows ${second.followLabel}` : modelDisplayName(models, second.model)}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")}
+        data-tip="split"
         aria-label={`Model ${modelName}${levels.length ? `, thinking ${thinkingLabel(state?.thinkingLevel)}` : ""}${paid ? `, ${modelBilling?.label}` : ""}. Change`}
         data-paid={paid || undefined}
         {...key("model")}
@@ -587,7 +613,8 @@ function GitPanel({
     return () => {
       cancelled = true;
     };
-  }, []);
+    // Re-read when the repo moves (a commit from the title bar's ship key).
+  }, [branch, dirty]);
 
   const counts: Record<GitTab, number | null> = {
     changes: data ? data.changes.length : dirty,
@@ -645,7 +672,7 @@ function GitPanel({
         ) : failed ? (
           <p className="deck-note">Couldn&apos;t read this project&apos;s git status.</p>
         ) : !data ? (
-          <p className="deck-note">Loading&hellip;</p>
+          <RowsSkeleton label="Reading git status…" />
         ) : tab === "changes" ? (
           <ChangesList files={data.changes} />
         ) : (
@@ -757,6 +784,7 @@ function Meter({
   value,
   detail,
   title,
+  split = false,
   hot = false,
 }: {
   label: string;
@@ -764,11 +792,18 @@ function Meter({
   value: string;
   detail?: string;
   title?: string;
+  /** The title is a headline over detail lines (TooltipLayer's split hint). */
+  split?: boolean;
   hot?: boolean;
 }): React.ReactElement {
   const p = Math.min(100, Math.max(0, percent));
   return (
-    <div className="meter" data-hot={hot || undefined} title={title}>
+    <div
+      className="meter"
+      data-hot={hot || undefined}
+      title={title}
+      data-tip={split ? "split" : undefined}
+    >
       <span className="meter-k">{label}</span>
       <span
         className="cbar wide"
@@ -831,7 +866,8 @@ function UsagePanel({
             value={`${Math.round(five.usedPercent)}%`}
             detail={compactResetLabel(five.resetsAt, now)}
             hot={five.usedPercent >= 80}
-            title={`${snapshot?.displayName} ${five.label}: ${Math.round(five.usedPercent)}% used · ${fullResetLabel(five.resetsAt, now)}${stale}`}
+            title={`${five.label} usage · ${Math.round(five.usedPercent)}% used\n${snapshot?.displayName} · ${fullResetLabel(five.resetsAt, now)}${stale}`}
+            split
           />
         )}
         {week && (
@@ -841,7 +877,8 @@ function UsagePanel({
             value={`${Math.round(week.usedPercent)}%`}
             detail={compactResetLabel(week.resetsAt, now)}
             hot={week.usedPercent >= 80}
-            title={`${snapshot?.displayName} weekly: ${Math.round(week.usedPercent)}% used · ${fullResetLabel(week.resetsAt, now)}${stale}`}
+            title={`Weekly usage · ${Math.round(week.usedPercent)}% used\n${snapshot?.displayName} · ${fullResetLabel(week.resetsAt, now)}${stale}`}
+            split
           />
         )}
       </div>
@@ -877,7 +914,7 @@ function UsagePanel({
               title={`Trophies: ${trophies.earned} of ${trophies.total} earned`}
               onClick={onOpenTrophies}
             >
-              <Icon name="trophy" size={13} />
+              <PixelIcon name="trophy" />
               <span className="well">{trophies.earned}</span>
             </button>
           )}
@@ -885,11 +922,12 @@ function UsagePanel({
             type="button"
             className="key key-sm level-key"
             aria-label={`Level ${progress.level}, ${progress.rankName}. Open your scorecard`}
-            title={`${progress.rankName}: level ${progress.level} · ${progress.xpIntoLevel}/${progress.xpForLevel} XP to the next. Open your scorecard`}
+            title={`${progress.rankName} · Level ${progress.level}\n${progress.xpIntoLevel}/${progress.xpForLevel} XP to the next level\nClick to open your scorecard`}
+            data-tip="split"
             onClick={onOpenScorecard}
           >
             <span className="well">{progress.level}</span>
-            <span className={`level-name rank-fx-${progress.effectId}`}>{progress.rankName}</span>
+            <span className="level-name">{progress.rankName}</span>
           </button>
           <Meter
             label="Next level"
@@ -963,7 +1001,7 @@ function TasksPanel({
           </button>
         </div>
       )}
-      <ul className="deck-list deck-rows">
+      <ul className="deck-list deck-rows bg-tasks">
         {tasks.map((task) => {
           const live = task.exitCode === null;
           const first = task.command.split("\n")[0] ?? task.command;
@@ -1012,7 +1050,9 @@ function RadioPanel({ radio, onClose }: { radio: Radio; onClose: () => void }): 
     <div className="deck-panel">
       <PanelHead title="Radio" meta={current !== null ? "Playing" : undefined} onClose={onClose} />
       <div className="deck-list radio-list" role="listbox" aria-label="Stations">
-        {stations.length === 0 && <p className="deck-note">Loading stations{"\u2026"}</p>}
+        {stations.length === 0 && (
+          <RowsSkeleton rows={6} lead={false} trail={false} label="Loading stations…" />
+        )}
         {stations.map((station) => (
           <div
             key={station.id}
@@ -1042,7 +1082,7 @@ function RadioPanel({ radio, onClose }: { radio: Radio; onClose: () => void }): 
           aria-label={current === null ? "Play" : "Pause"}
           onClick={radio.togglePlayback}
         >
-          <Icon name={current === null ? "play" : "pause"} size={15} />
+          <PixelIcon name={current === null ? "play" : "pause"} />
         </button>
         <div className="now">
           <b className="trunc">{point?.name ?? "Radio"}</b>
@@ -1054,7 +1094,7 @@ function RadioPanel({ radio, onClose }: { radio: Radio; onClose: () => void }): 
           aria-label="Previous station"
           onClick={() => step(-1)}
         >
-          <Icon name="skip-prev" size={13} />
+          <PixelIcon name="prev" />
         </button>
         <button
           type="button"
@@ -1062,10 +1102,10 @@ function RadioPanel({ radio, onClose }: { radio: Radio; onClose: () => void }): 
           aria-label="Next station"
           onClick={() => step(1)}
         >
-          <Icon name="skip-next" size={13} />
+          <PixelIcon name="next" />
         </button>
         <label className="vol">
-          <Icon name={volume === 0 ? "sound-off" : "sound-high"} size={15} />
+          <PixelIcon name={volume === 0 ? "mute" : "sound"} />
           <input
             type="range"
             min={0}

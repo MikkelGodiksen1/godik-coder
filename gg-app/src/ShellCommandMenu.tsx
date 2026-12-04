@@ -1,9 +1,8 @@
 import { useEffect, useRef } from "react";
-import { ClockCounterClockwiseIcon, TerminalIcon } from "@phosphor-icons/react";
-import { theme } from "./theme";
 import type { ShellSuggestion } from "./agent";
 import { useScrollEdges } from "./popover";
 import { shellSuggestionNote } from "./shell-menu";
+import { PixelIcon, type PixelIconName } from "./PixelIcon";
 
 interface Props {
   suggestions: readonly ShellSuggestion[];
@@ -43,15 +42,12 @@ export function ShellCommandMenu({
   }, [activeIndex]);
 
   return (
-    <div className="slash-menu" style={{ background: theme.surface2, borderColor: theme.border }}>
-      <div className="slash-menu-title" style={{ color: theme.textMuted }}>
-        commands
-      </div>
+    <div className="slash-menu shell-commands" role="group" aria-label="Shell commands">
       <div ref={scrollRef} className="pop-scroll slash-scroll" onScroll={onScroll}>
         {suggestions.map((s, i) => {
           const active = i === activeIndex;
           const note = shellSuggestionNote(s);
-          const Icon = s.count > 0 ? ClockCounterClockwiseIcon : TerminalIcon;
+          const icon: PixelIconName = s.count > 0 ? "history" : "prompt";
           return (
             <button
               key={s.command}
@@ -63,23 +59,17 @@ export function ShellCommandMenu({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => onSelect(s)}
             >
-              <span className="mention-icon" style={{ color: theme.textMuted }}>
-                <Icon size={14} />
+              <span className="mention-icon">
+                <PixelIcon name={icon} />
               </span>
-              <span className="shell-menu-command" style={{ color: theme.text }}>
-                {s.command}
-              </span>
-              {note && (
-                <span className="shell-menu-note" style={{ color: theme.textMuted }}>
-                  {note}
-                </span>
-              )}
+              <span className="shell-menu-command">{s.command}</span>
+              {note && <span className="shell-menu-note">{note}</span>}
             </button>
           );
         })}
       </div>
       {trusted && (
-        <div className="shell-menu-foot" style={{ color: theme.textMuted }}>
+        <div className="shell-menu-foot">
           Commands run here without asking.
           <button
             type="button"

@@ -1,13 +1,14 @@
 import { CODER_NAME, MENTOR_NAME } from "./brand";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { PixelIcon } from "./PixelIcon";
 import { authStatus, openUrl, setThinkingLevel, type AgentState, type ModelOption } from "./agent";
 import { CHATGPT_USAGE_URL } from "./chat-error";
 import { PanelHead } from "./DeckPanelHead";
-import { Icon } from "./icons";
 import { modelDisplayName } from "./model-name";
 import { searchModels } from "./model-search";
 import { modelSourceLabel } from "./provider-labels";
 import { thinkingLabel, ThinkingDots } from "./thinking-display";
+import { RowsSkeleton } from "./Skeleton";
 
 /** Who the picker is choosing for: GG itself, or its second agent. */
 export type ModelTarget = "gg" | "second";
@@ -334,13 +335,14 @@ export function ModelPanel({
           Can't switch models while the agent is working. Stop it or wait.
         </p>
       )}
-      {models.length === 0 && (
-        <p className="deck-note">
-          {modelsFailed
-            ? "Couldn't load models from the agent. Reopen the project to try again."
-            : "Loading models\u2026"}
-        </p>
-      )}
+      {models.length === 0 &&
+        (modelsFailed ? (
+          <p className="deck-note">
+            Couldn&apos;t load models from the agent. Reopen the project to try again.
+          </p>
+        ) : (
+          <RowsSkeleton rows={4} lead={false} label="Loading models…" />
+        ))}
       <div
         ref={listRef}
         id={listId}
@@ -394,7 +396,7 @@ export function ModelPanel({
         )}
       </div>
       <label className="deck-field" hidden={pendingPaid !== null}>
-        <Icon name="search" size={15} />
+        <PixelIcon name="find" />
         <input
           ref={inputRef}
           type="text"

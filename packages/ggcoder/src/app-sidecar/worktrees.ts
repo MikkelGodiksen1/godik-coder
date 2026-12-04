@@ -1,8 +1,12 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { getGitDirtyFileCount, realpathNative, runBackgroundGit } from "../utils/git.js";
-import { APP_NAME } from "../core/brand.js";
+import {
+  getGitDirtyFileCount,
+  realpathNative,
+  runBackgroundGit,
+} from "@kenkaiiii/gg-engine/internal/utils/git.js";
+import { APP_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 
 /**
  * A project's git worktrees for Home (open, review, clean up) and the setup
@@ -83,6 +87,18 @@ export function parseWorktreePorcelain(text: string): Porcelain[] {
 function isInside(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * The project a GG-made worktree belongs to, or null for any other folder. The
+ * sidebar lists only these under their project, as the session lists do.
+ */
+export function ggWorktreeProject(
+  cwd: string,
+  worktreeOf: string | null,
+  managedRoot: string,
+): string | null {
+  return worktreeOf && isInside(path.resolve(cwd), path.resolve(managedRoot)) ? worktreeOf : null;
 }
 
 /** The repository's main folder for any checkout of it (itself for the main one), or null. */
@@ -230,6 +246,79 @@ export async function removeWorktree(options: {
   await fs.rmdir(path.dirname(target)).catch(() => {});
 }
 
+// ── Idle worktrees ───────────────────────────────────────────────────────────
+
+/** A GG-made worktree nobody has touched for this long is removed at launch. */
+export const IDLE_WORKTREE_DAYS = 14;
+
+/** When git last wrote the worktree's index (any checkout, add, commit or status refresh). */
+async function lastTouched(worktree: string): Promise<number | null> {
+  try {
+    const gitDir = (await git(["rev-parse", "--absolute-git-dir"], worktree)).trim();
+    return (await fs.stat(path.join(gitDir, "index"))).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remove GG-made worktrees under `managedRoot` untouched for 14 days. Each
+ * goes through `removeWorktree` without force, so one with uncommitted
+ * changes, commits no branch has, an open window or a running setup stays,
+ * as does the root of a Fix all run in progress. The branch and its commits
+ * stay, so the worktree can be added again.
+ */
+export async function pruneIdleWorktrees(options: {
+  managedRoot: string;
+  openWindowsIn: (root: string) => Promise<number>;
+  setupRunningIn: (worktree: string) => Promise<boolean>;
+  /** Checkout roots a Fix all run is working in or waiting on. */
+  busyRoots: readonly string[];
+  idleDays?: number;
+  now?: number;
+}): Promise<{ removed: string[]; kept: Array<{ path: string; reason: string }> }> {
+  const now = options.now ?? Date.now();
+  const cutoff = now - (options.idleDays ?? IDLE_WORKTREE_DAYS) * 86_400_000;
+  const busy = new Set(await Promise.all(options.busyRoots.map(realOr)));
+  const removed: string[] = [];
+  const kept: Array<{ path: string; reason: string }> = [];
+  const repos = await fs.readdir(options.managedRoot, { withFileTypes: true }).catch(() => []);
+  for (const repo of repos) {
+    if (!repo.isDirectory()) continue;
+    const repoDir = path.join(options.managedRoot, repo.name);
+    const names = await fs.readdir(repoDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of names) {
+      if (!entry.isDirectory()) continue;
+      const candidate = path.join(repoDir, entry.name);
+      if (!existsSync(path.join(candidate, ".git"))) continue;
+      const touched = await lastTouched(candidate);
+      if (touched === null || touched >= cutoff) continue;
+      const real = await realOr(candidate);
+      if (busy.has(real)) {
+        kept.push({ path: real, reason: "A Fix all run is using it." });
+        continue;
+      }
+      const main = await mainCheckoutOf(real);
+      if (!main) continue;
+      try {
+        const openWindows = await options.openWindowsIn(real);
+        await removeWorktree({
+          dir: main,
+          target: real,
+          managedRoot: options.managedRoot,
+          force: false,
+          openWindows,
+          setupRunning: openWindows === 0 && (await options.setupRunningIn(real)),
+        });
+        removed.push(real);
+      } catch (error) {
+        kept.push({ path: real, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+  return { removed, kept };
+}
+
 // ── Setup command ────────────────────────────────────────────────────────────
 
 /**
@@ -317,8 +406,13 @@ export async function resolveSetupCommand(root: string): Promise<SetupCommand | 
       // Malformed config: fall back to the lockfile rather than run nothing.
     }
   }
+  return lockfileSetup(root);
+}
+
+/** The install command for the lockfile in `dir`, or null when it has none. */
+export function lockfileSetup(dir: string): SetupCommand | null {
   for (const [lockfile, command] of LOCKFILE_SETUP) {
-    if (existsSync(path.join(root, lockfile))) return { command, source: lockfile };
+    if (existsSync(path.join(dir, lockfile))) return { command, source: lockfile };
   }
   return null;
 }

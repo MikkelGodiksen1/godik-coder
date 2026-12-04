@@ -1,6 +1,8 @@
+import { stoppedText } from "./run-stopped";
 import { useCallback, useEffect, useRef } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { isHookKind, type HookKind } from "./HookNotice";
+import { continueSession } from "./session-continuations";
 import {
   listCommands,
   listModels,
@@ -9,10 +11,13 @@ import {
   type AgentState,
   type BackgroundTask,
   type ModelOption,
+  type AttachmentChip,
   type ProjectTask,
   type QueuedMessage,
   type SlashCommand,
+  type PrCardData,
 } from "./agent";
+import { prCardItem, withPrCards } from "./pr-card";
 import {
   askItemFor,
   closeAsks,
@@ -27,10 +32,43 @@ import {
   withOpenAsks,
 } from "./ask-user";
 import { formatTokenCount } from "./ActivityBar";
-import type { LiveToolEntry } from "./LiveToolPanel";
+import { parseRunProgress } from "./task-activity";
+import type { LiveToolEntry } from "./transcript-item";
+
+/** Pure: an approved plan's progress, from a `plan_progress` event or a state frame. */
+export function parsePlanProgress(value: unknown): { total: number; completed: Set<number> } {
+  const d = (value ?? {}) as { total?: unknown; completed?: unknown };
+  const total =
+    typeof d.total === "number" && Number.isFinite(d.total) ? Math.max(0, Math.floor(d.total)) : 0;
+  const completed = new Set(
+    Array.isArray(d.completed)
+      ? d.completed.filter(
+          (step): step is number =>
+            typeof step === "number" && Number.isInteger(step) && step >= 1 && step <= total,
+        )
+      : [],
+  );
+  return { total, completed };
+}
+
+/** Pure: the message queue from a state frame; null when the sidecar didn't send one. */
+export function parseQueued(value: unknown): { count: number; messages: QueuedMessage[] } | null {
+  if (!value || typeof value !== "object") return null;
+  const d = value as { count?: unknown; messages?: unknown };
+  const messages = Array.isArray(d.messages)
+    ? d.messages.filter(
+        (m): m is QueuedMessage =>
+          !!m &&
+          typeof (m as QueuedMessage).id === "string" &&
+          typeof (m as QueuedMessage).text === "string",
+      )
+    : [];
+  const count = typeof d.count === "number" && Number.isFinite(d.count) ? d.count : messages.length;
+  return { count, messages };
+}
 
 /** Recent tool calls kept for the live views (the floating current-tool line
- *  and the goal world's coordinator). */
+ *  and a goal's tally of GG Goals' own hands-on work). */
 const LIVE_TOOL_PANEL_ROWS = 3;
 import { type SubAgentLine } from "./SubAgentFeed";
 import { playSound } from "./sounds";
@@ -41,6 +79,7 @@ import type { PendingAttachment } from "./attachments";
 import type { Item } from "./App";
 import { readChatError } from "./chat-error";
 import type { LiveTextStore } from "./live-text";
+import type { PlanDecision } from "./PlanDecisionNotice";
 import { lastIssuedId } from "./transcript-item";
 import { isLocalPromptId } from "./local-prompt-ids";
 
@@ -135,6 +174,8 @@ export interface AgentEventsDeps {
   planTotalRef: MutableRefObject<number>;
   planReviewPathRef: MutableRefObject<string | null>;
   pendingPlanTotalRef: MutableRefObject<number | null>;
+  /** A plan decision whose session_reset is due: its row leads the fresh transcript. */
+  pendingPlanDecisionRef: MutableRefObject<PlanDecision | null>;
   stickToBottomRef: MutableRefObject<boolean>;
   /** Where the streaming reply's text grows until it ends (live-text.ts). */
   liveText: LiveTextStore;
@@ -186,6 +227,7 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
     planTotalRef,
     planReviewPathRef,
     pendingPlanTotalRef,
+    pendingPlanDecisionRef,
     stickToBottomRef,
     liveText,
     onGoalNeedsResume,
@@ -296,7 +338,7 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
         const id = nextId();
         streamingIdRef.current = id;
         liveText.begin(id, text);
-        setItems((prev) => [...prev, { kind: "assistant", id, text }]);
+        setItems((prev) => [...prev, { kind: "assistant", id, text, at: Date.now() }]);
       } else {
         // Subsequent tokens: buffer and flush on the 100ms timer
         pendingChunksRef.current += text;
@@ -319,7 +361,7 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
     const id = nextId();
     streamingIdRef.current = id;
     liveText.begin(id, held);
-    setItems((prev) => [...prev, { kind: "assistant", id, text: held }]);
+    setItems((prev) => [...prev, { kind: "assistant", id, text: held, at: Date.now() }]);
   }, [liveText, nextId, setItems]);
 
   // Flush any pending buffered text and end the current streaming section.
@@ -571,6 +613,54 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
     [planReviewPathRef, planReviewContentRef, setPlanReview],
   );
 
+  // A session switched back to: its context, plan steps, queue and the run's
+  // token total come from the sidecar (`ready`, or the state a window fetches
+  // when it opens the session), not only with its next turn. `fresh`: the
+  // window just cleared its view, so the run's total replaces what it showed.
+  const restoreSessionProgress = useCallback(
+    (d: Record<string, unknown>, fresh: boolean) => {
+      if (typeof d.contextTokens === "number") setContextTokens(d.contextTokens);
+      const progress = d.running === true ? parseRunProgress(d.runProgress) : null;
+      if (fresh) {
+        tokensRef.current = progress?.outputTokens ?? 0;
+        setTokens(tokensRef.current);
+      } else if (progress && progress.outputTokens > tokensRef.current) {
+        tokensRef.current = progress.outputTokens;
+        setTokens(progress.outputTokens);
+      }
+      if (d.planProgress !== undefined) {
+        const { total, completed } = parsePlanProgress(d.planProgress);
+        planTotalRef.current = total;
+        planDoneRef.current = completed;
+        setPlanTotal(total);
+        setPlanDone(completed);
+      }
+      const queue = parseQueued(d.queued);
+      if (queue) {
+        setQueuedCount(queue.count);
+        setQueuedMessages(queue.messages);
+        queueSnapshotRef.current = queue.messages;
+        // The window rebuilds these bubbles from the same list, so they
+        // clear as the agent takes them, like ones sent from here.
+        for (const m of queue.messages) {
+          const seen = queue.messages.filter((q) => q.text === m.text).length;
+          if (seen > (ackedQueueTextsRef.current.get(m.text) ?? 0))
+            ackedQueueTextsRef.current.set(m.text, seen);
+        }
+      }
+    },
+    [
+      setContextTokens,
+      setTokens,
+      setPlanTotal,
+      setPlanDone,
+      setQueuedCount,
+      setQueuedMessages,
+      planTotalRef,
+      planDoneRef,
+    ],
+  );
+
   const handleEvent = useCallback(
     (e: SidecarEvent) => {
       handleActivityEvent?.(e);
@@ -590,7 +680,8 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           // A reconnecting window picks the review box back up for a plan the
           // sidecar is still holding for the user.
           openPlanReview(d.pendingPlan);
-          setTasks((d.tasks as BackgroundTask[] | undefined) ?? []);
+          setTasks(Array.isArray(d.tasks) ? (d.tasks as BackgroundTask[]) : []);
+          restoreSessionProgress(d, d.fromState === true);
           setStatus(readyState.runState === "cancelling" ? "cancelling..." : "ready");
           // Close question cards this daemon can't answer (a restart killed
           // their run), so none is left as a dead button.
@@ -610,7 +701,8 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           }
           // A goal cut off by the restart picks itself back up (a briefing
           // asks its question again), as it does when its window opens.
-          if (readyState.goal?.needsResume) onGoalNeedsResume?.();
+          // (Opening the session resumes it itself; this is for a reconnect.)
+          if (readyState.goal?.needsResume && d.fromState !== true) onGoalNeedsResume?.();
           break;
         }
         case "prompt_accepted": {
@@ -639,19 +731,34 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           });
           break;
         }
+        case "run_stopped":
+          pushItem({ kind: "info", id: nextId(), text: stoppedText(d.source as string | null) });
+          break;
         case "live_preview_prompt": {
           // Sent from the live preview chat on the running web app: show the
           // typed words and the picked element, not the context block the agent
           // receives (core/live-preview.ts in ggcoder).
           const text = typeof d.text === "string" ? d.text : "";
           const element = typeof d.element === "string" && d.element ? d.element : null;
-          if (!text.trim() && !element) break;
+          const chips: AttachmentChip[] = element ? [{ kind: "file", name: element }] : [];
+          if (Array.isArray(d.attachments))
+            for (const a of d.attachments as Array<{ kind?: unknown; name?: unknown }>)
+              if (typeof a?.name === "string")
+                chips.push({ kind: a.kind === "video" ? "video" : "file", name: a.name });
+          const images = Array.isArray(d.images)
+            ? d.images.filter(
+                (src): src is string => typeof src === "string" && src.startsWith("data:image/"),
+              )
+            : [];
+          if (!text.trim() && chips.length === 0 && images.length === 0) break;
           stickToBottomRef.current = true;
           pushItem({
             kind: "user",
             id: nextId(),
             text,
-            ...(element ? { attachments: [{ kind: "file" as const, name: element }] } : {}),
+            at: Date.now(),
+            ...(images.length > 0 ? { images } : {}),
+            ...(chips.length > 0 ? { attachments: chips } : {}),
           });
           break;
         }
@@ -1255,21 +1362,7 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           // stays accurate even if implementation expands or rewrites `## Steps`.
           // It is authoritative over the approval-time count and local streamed
           // marker detection, both of which can be stale between tool calls.
-          const total =
-            typeof d.total === "number" && Number.isFinite(d.total)
-              ? Math.max(0, Math.floor(d.total))
-              : 0;
-          const completed = new Set(
-            Array.isArray(d.completed)
-              ? d.completed.filter(
-                  (step): step is number =>
-                    typeof step === "number" &&
-                    Number.isInteger(step) &&
-                    step >= 1 &&
-                    step <= total,
-                )
-              : [],
-          );
+          const { total, completed } = parsePlanProgress(d);
           planTotalRef.current = total;
           planDoneRef.current = completed;
           setPlanTotal(total);
@@ -1329,6 +1422,10 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
         case "task_start":
           // A task run just opened a fresh session; show its title at the top of
           // the (already-cleared) transcript so the user sees what's running.
+          pushItem({ kind: "task", id: nextId(), title: String(d.title ?? "") });
+          break;
+        case "fix_all_step":
+          // A Fix all step opened a fresh session: head it with "Fix 3 of 41 · …", as a task run does.
           pushItem({ kind: "task", id: nextId(), title: String(d.title ?? "") });
           break;
         case "tasks_run_done":
@@ -1409,6 +1506,16 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
             });
           });
           schedulePromotionEnd();
+          break;
+        }
+        case "pr_card": {
+          // A PR the agent, a sub-agent or the ship key opened, after the run's
+          // reply. The same PR again replaces its older card.
+          const card = d as unknown as PrCardData;
+          if (typeof card.url !== "string" || typeof card.number !== "number") break;
+          endStreamingText();
+          const item = prCardItem(card, nextId());
+          setItems((prev) => withPrCards(prev, [item]));
           break;
         }
         case "checkout_notice": {
@@ -1509,7 +1616,13 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           // Its row is going away with the transcript; nothing left to show.
           if (streamingIdRef.current !== null) liveText.release(streamingIdRef.current);
           stickToBottomRef.current = true;
-          setItems([]);
+          {
+            // An Accept's reset: its decision row leads the fresh transcript,
+            // ahead of the implementation run that starts right behind it.
+            const decision = pendingPlanDecisionRef.current;
+            pendingPlanDecisionRef.current = null;
+            setItems(decision ? [{ kind: "plan_decision", id: nextId(), decision }] : []);
+          }
           // The empty transcript must show the welcome screen, not the previous
           // run's status (for example "cancelled").
           setStatus("ready");
@@ -1536,6 +1649,22 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
           setAttachments([]);
           setQueuedCount(0);
           setQueuedMessages([]);
+          // The old session's title and file belong to it: the title row and
+          // the sidebar must not carry them into the new one. An accepted
+          // plan's build continues the same conversation, so its reset sends it.
+          {
+            const keptTitle =
+              typeof d.sessionTitle === "string" && d.sessionTitle.trim()
+                ? d.sessionTitle
+                : undefined;
+            // The new file, when the reset names it (the sidebar matches the window by it).
+            const nextPath = typeof d.sessionPath === "string" ? d.sessionPath : "";
+            // An accepted plan's build continues this conversation in a new file.
+            const lastPath = stateRef.current?.sessionPath;
+            if (typeof d.planTotal === "number" && lastPath && nextPath && lastPath !== nextPath)
+              continueSession(lastPath, nextPath);
+            setState((s) => (s ? { ...s, sessionTitle: keptTitle, sessionPath: nextPath } : s));
+          }
           endStreamingText();
           subagentGroupIdRef.current = null;
           subagentGroupByAgentRef.current.clear();
@@ -1582,6 +1711,11 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
                   additionalRoots: (d.additionalRoots as string[] | undefined) ?? s.additionalRoots,
                   worktreeOf:
                     d.worktreeOf !== undefined ? (d.worktreeOf as string | null) : s.worktreeOf,
+                  ggWorktreeOf:
+                    d.ggWorktreeOf !== undefined
+                      ? (d.ggWorktreeOf as string | null)
+                      : s.ggWorktreeOf,
+                  sessionPath: (d.sessionPath as string | undefined) ?? s.sessionPath,
                 }
               : s,
           );
@@ -1633,9 +1767,11 @@ export function useAgentEvents(deps: AgentEventsDeps): AgentEvents {
       planTotalRef,
       planReviewPathRef,
       pendingPlanTotalRef,
+      pendingPlanDecisionRef,
       stickToBottomRef,
       liveText,
       openPlanReview,
+      restoreSessionProgress,
       onGoalNeedsResume,
       onRunEnd,
     ],

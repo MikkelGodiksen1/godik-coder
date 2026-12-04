@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { configureAppIdentity, resetAppIdentity } from "@kenkaiiii/gg-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHATGPT_PLAN_BASE_URL,
@@ -148,7 +149,7 @@ describe("Continue with ChatGPT", () => {
     const auth = holder.authUrl();
     expect(auth.origin + auth.pathname).toBe("https://auth.openai.com/api/accounts/authorize");
     expect(auth.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(auth.searchParams.get("agent_name_hint")).toBe("GODIK CODER");
+    expect(auth.searchParams.get("agent_name_hint")).toBe("GG Coder");
     expect(auth.searchParams.get("ext_agent_host_id")).toMatch(/^urn:uuid:/);
     expect(auth.searchParams.get("scope")).toContain("chatgpt.tokens.use.direct");
     expect(auth.searchParams.get("resource")).toBe("https://api.openai.com/v1");
@@ -176,6 +177,18 @@ describe("Continue with ChatGPT", () => {
         { clientId: "oaiapp_issued", subject: "user-sub-1", usedAt: expect.any(Number) },
       ],
     });
+  }, 20_000);
+
+  it("registers under the configured app name", async () => {
+    configureAppIdentity({ name: "Acme" });
+    try {
+      const { setNonce } = fakeAuthServer({});
+      const holder = pasteCallbacks(firstRegistration, setNonce);
+      await loginChatGPT(holder.callbacks, files);
+      expect(holder.authUrl().searchParams.get("agent_name_hint")).toBe("Acme");
+    } finally {
+      resetAppIdentity();
+    }
   }, 20_000);
 
   it("reuses the issued client and host ID on a later sign-in", async () => {
@@ -301,7 +314,7 @@ describe("Continue with ChatGPT across accounts and workspaces", () => {
 
     const auth = two.authUrl();
     expect(auth.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(auth.searchParams.get("agent_name_hint")).toBe("GODIK CODER");
+    expect(auth.searchParams.get("agent_name_hint")).toBe("GG Coder");
     expect(auth.searchParams.get("login_hint")).toBeNull();
     expect(creds.clientId).toBe("oaiapp_personal");
     const saved = JSON.parse(await fs.readFile(files.registrationFile, "utf-8"));

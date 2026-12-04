@@ -220,7 +220,7 @@
       ]
     },
     {
-      "name": "macos-latest · node 22.x",
+      "name": "macos-latest · node 24.x",
       "status": "completed",
       "conclusion": "cancelled",
       "runner_name": null,
@@ -228,7 +228,7 @@
       "steps": []
     },
     {
-      "name": "ubuntu-latest · node 22.x",
+      "name": "ubuntu-latest · node 24.x",
       "status": "completed",
       "conclusion": "success",
       "runner_name": "GitHub Actions 1000000310",
@@ -305,7 +305,7 @@
       ]
     },
     {
-      "name": "windows-latest · node 22.x",
+      "name": "windows-latest · node 24.x",
       "status": "completed",
       "conclusion": "success",
       "runner_name": "GitHub Actions 1000000314",

@@ -1,5 +1,8 @@
 import type http from "node:http";
-import { transcribeDictation, type TranscribeDeps } from "../core/dictation.js";
+import {
+  transcribeDictation,
+  type TranscribeDeps,
+} from "@kenkaiiii/gg-engine/internal/core/dictation.js";
 import { json, readBody } from "./http.js";
 
 export interface DictationResponse {
