@@ -7,6 +7,7 @@ import type {
   UserMessage,
 } from "@kenkaiiii/gg-ai";
 import {
+  assertKeychainReachable,
   claudeCodeEnv,
   ensureClaudeCodeBinary,
   log,
@@ -45,6 +46,8 @@ export async function resolveClaudeCodeProcess(
   install: () => Promise<string> = ensureClaudeCodeBinary,
 ): Promise<ClaudeCodeProcess | null> {
   if (provider !== "anthropic" || !(await authStorage.hasClaudeCodeLogin())) return null;
+  // GODIK CODER: Claude Code reads its login from the keychain; never start it without one.
+  await assertKeychainReachable();
   let executable = resolveClaudeCodeBinary();
   if (!executable) {
     // An app update pins a new version (or the binary was removed); the login

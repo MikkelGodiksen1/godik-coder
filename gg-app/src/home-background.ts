@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Whether Home's ASCII hero animates (the turning icosahedron and the
- * dissolving phrase). On by default; the choice is stored per machine, like
- * the sound setting. Off shows them as one still frame.
+ * Whether the home screen shows its animated background (the beach scenery).
+ * On by default; the choice is stored per machine, like the sound setting.
+ * Off leaves the plain window background and a random critter terrain.
  *
  * Kept as a small external store so every mounted reader updates at once,
  * including other windows (via the `storage` event).

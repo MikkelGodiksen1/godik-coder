@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FloatingSurface } from "./FloatingSurface";
-import { Pill } from "./settings-ui";
 import { useAnchoredPopover, useScrollEdges } from "./popover";
 import { critterById, PopCritter, type PopCritterPose } from "./PopCritter";
 import {
@@ -11,7 +10,6 @@ import {
   type ProjectHealthCategory,
   type ProjectHealthTier,
 } from "./project-health";
-import { RowsSkeleton } from "./Skeleton";
 
 /** "path · 1,200 lines" → main + meta, so the meta can sit right-aligned. */
 function splitFinding(finding: string): { main: string; meta: string | null } {
@@ -47,12 +45,15 @@ function CategoryRow({
     <li className="pop-row health-category" style={{ "--i": index } as React.CSSProperties}>
       <div className="health-stat">
         <span className="health-stat-label">{category.label}</span>
-        <span
-          className={category.score === null ? "health-bar" : "sc-bar health-bar"}
-          data-tier={tier}
-          aria-hidden="true"
-          style={{ "--p": category.score ?? 0 } as React.CSSProperties}
-        />
+        <span className="health-meter" aria-hidden="true">
+          {category.score !== null && (
+            <span
+              className="health-meter-fill"
+              data-tier={tier}
+              style={{ "--fill": category.score / 100 } as React.CSSProperties}
+            />
+          )}
+        </span>
         {category.score === null ? (
           <span className="health-stat-none">Not scored</span>
         ) : (
@@ -146,8 +147,7 @@ export function ProjectHealthBadge({
         aria-label={`Project health ${health.score}%, ${tierLabel}. Show breakdown`}
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
-        title={`Project health · ${health.score}%\n${tierLabel}`}
-        data-tip="split"
+        title={`Project health: ${health.score}% (${tierLabel})`}
         onClick={() => setOpen((value) => !value)}
       >
         {`${health.score}%`}
@@ -178,11 +178,13 @@ export function ProjectHealthBadge({
                       {tierLabel}
                     </span>
                   </div>
-                  <span
-                    className="sc-bar sc-bar-xp health-bar"
-                    aria-hidden="true"
-                    style={{ "--p": health.score } as React.CSSProperties}
-                  />
+                  <span className="health-meter is-lead" aria-hidden="true">
+                    <span
+                      className="health-meter-fill"
+                      data-tier={tier}
+                      style={{ "--fill": health.score / 100 } as React.CSSProperties}
+                    />
+                  </span>
                 </div>
                 <PopCritter critter={HEALTH_CRITTER} pose={HEALTH_POSE[tier]} size={36} />
               </header>
@@ -219,14 +221,15 @@ export function ProjectHealthBadge({
                       : "Rescans every 2 min"}
                 </span>
                 {review && health.fixPrompt && (
-                  <Pill
-                    className="pop-action"
+                  <button
+                    type="button"
+                    className="modal-btn pop-action"
                     onClick={() => {
                       if (health.fixPrompt) review(health.fixPrompt, "Reviewing project health");
                     }}
                   >
                     Review all
-                  </Pill>
+                  </button>
                 )}
               </footer>
             </div>
@@ -256,7 +259,7 @@ export function ProjectHealthPanel({
 }): React.ReactElement {
   const [sendFailed, setSendFailed] = useState(false);
   if (!health) {
-    return <RowsSkeleton rows={4} lead={false} label="Scanning the project…" />;
+    return <p className="deck-note">Scanning the project&hellip;</p>;
   }
   const tier = projectHealthTier(health.score);
   const review = onReview
@@ -270,7 +273,7 @@ export function ProjectHealthPanel({
       <div className="meter health-summary" data-tier={tier}>
         <span className="meter-k">Score</span>
         <span
-          className="sc-bar sc-bar-xp health-bar health-summary-bar"
+          className="cbar wide"
           role="meter"
           aria-label="Project health"
           aria-valuemin={0}

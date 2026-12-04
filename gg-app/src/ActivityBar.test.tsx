@@ -4,44 +4,6 @@ import { theme } from "./theme";
 import { INITIAL_ACTIVITY, type TaskActivity, type TaskPhase } from "./task-activity";
 import { describe, expect, it, vi } from "vitest";
 import { ActivityBar, ActivityMeta } from "./ActivityBar";
-import type { FixAllGroup, FixAllState } from "./agent";
-import { fixAllBadge, type FixAllBadge } from "./fix-all";
-
-const FIX_GROUP: FixAllGroup = {
-  id: "errors:a",
-  phase: "correct",
-  title: "Handle errors in a.ts",
-  findings: [
-    {
-      featureId: "core",
-      actionId: "errors:a",
-      kind: "errors",
-      label: "Handle errors in a.ts",
-      subject: "a.ts",
-      files: ["src/a.ts"],
-    },
-  ],
-};
-const FIX_DONE = { group: FIX_GROUP, commit: "abc1234" };
-const FIX_ASIDE = { group: FIX_GROUP, reason: "needs you" };
-const FIX_RUNNING: FixAllState = {
-  status: "running",
-  step: "fixing",
-  reason: null,
-  branch: "gg/fix-all-20261202-0905",
-  phase: "correct",
-  index: 15,
-  total: 41,
-  current: FIX_GROUP,
-  done: Array.from({ length: 12 }, () => FIX_DONE),
-  setAside: [FIX_ASIDE, FIX_ASIDE],
-  needsYou: [],
-  next: [],
-  discard: [],
-  startedAt: null,
-  updatedAt: null,
-  preview: null,
-};
 
 const baseProps = {
   running: true,
@@ -68,38 +30,36 @@ describe("ActivityBar plan progress", () => {
 });
 
 const glyphOf = (container: HTMLElement): HTMLElement | null =>
-  container.querySelector<HTMLElement>(".statusrow-left .g");
+  container.querySelector<HTMLElement>(".activity-glyph");
 
 describe("ActivityBar glyph", () => {
   it("leads with a live work glyph while running and a still idle glyph when ready", () => {
     const { container, rerender } = render(<ActivityBar {...baseProps} isThinking />);
-    expect(glyphOf(container)?.dataset.status).toBe("run");
-    expect(glyphOf(container)?.querySelector("canvas.ring") !== null).toBe(true);
-    expect(glyphOf(container)?.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(glyphOf(container)?.dataset.glyph).toBe("work");
+    expect(glyphOf(container)?.hasAttribute("data-live")).toBe(true);
+    expect(glyphOf(container)?.getAttribute("aria-hidden")).toBe("true");
     expect(screen.getByText("Working…").classList.contains("shimmer-text")).toBe(true);
 
-    // Idle has no mark: its words start at the bar's edge, under the footer.
     rerender(<ActivityBar {...baseProps} running={false} />);
-    expect(glyphOf(container)).toBeNull();
-    const left = container.querySelector(".statusrow-left");
-    expect(left?.firstElementChild?.classList.contains("activity-label-reveal")).toBe(true);
+    expect(glyphOf(container)?.dataset.glyph).toBe("idle");
+    expect(glyphOf(container)?.hasAttribute("data-live")).toBe(false);
   });
 
   it.each([
-    "Thinking…",
-    "Writing a response…",
-    "Reading the relevant code…",
-    "Editing the code…",
-    "Consulting reference material…",
-    "Executing a command…",
-    "Running verification…",
-    "Agents working…",
-    "Keeping the task context…",
-  ] as const)("shows %s with the working ring", (label) => {
+    ["Thinking…", "think"],
+    ["Writing a response…", "write"],
+    ["Reading the relevant code…", "read"],
+    ["Editing the code…", "edit"],
+    ["Consulting reference material…", "web"],
+    ["Executing a command…", "run"],
+    ["Running verification…", "check"],
+    ["Agents working…", "agents"],
+    ["Keeping the task context…", "context"],
+  ] as const)("shows %s as the %s glyph", (label, glyph) => {
     const { container } = render(
       <ActivityBar {...baseProps} activity={{ ...INITIAL_ACTIVITY, phase: "working", label }} />,
     );
-    expect(glyphOf(container)?.dataset.status).toBe("run");
+    expect(glyphOf(container)?.dataset.glyph).toBe(glyph);
   });
 
   it("keeps elapsed and token wells in place before the first token arrives", () => {
@@ -153,11 +113,11 @@ describe("ActivityBar task outcomes", () => {
     );
     expect(screen.getByText("Starting…")).toBeTruthy();
     expect(screen.queryByText("Checks passed")).toBeNull();
-    expect(glyphOf(container)?.dataset.status).toBe("run");
+    expect(glyphOf(container)?.dataset.glyph).toBe("start");
     expect(container.querySelector(".activity-meta")).toBeNull();
   });
 
-  it("shows a failed stop a step brighter without pretending the run has stopped", () => {
+  it("shows a failed stop in red without pretending the run has stopped", () => {
     const { container } = render(
       <ActivityBar
         {...baseProps}
@@ -169,21 +129,20 @@ describe("ActivityBar task outcomes", () => {
       />,
     );
     expect(screen.getByText("Stop failed").style.getPropertyValue("--shimmer-base")).toBe(
-      theme.text,
+      theme.error,
     );
-    expect(glyphOf(container)?.dataset.status).toBe("run");
+    expect(glyphOf(container)?.dataset.glyph).toBe("warn");
+    expect(glyphOf(container)?.style.color).toBe(theme.error);
   });
 
   it.each([
-    // The Studio's greys: the mark carries the outcome; anything that needs a
-    // look reads a step brighter, never in colour.
-    ["done", "Done · checks passed", "Checks passed. Nice.", theme.textSecondary],
-    ["failed", "Checks failed", "A check failed", theme.text],
-    ["failed", "Task failed", "Run hit a snag", theme.text],
-    ["unverified", "Changed · verification incomplete", "Checks still needed", theme.text],
-    ["attention", "Your decision needed", "Your call from here", theme.text],
-    ["stopped", "Stopped · unfinished", "Stopped. Not finished", theme.text],
-  ] as const)("pairs %s with grey ink and a readable status", (phase, label, compact, color) => {
+    ["done", "Done · checks passed", "Checks passed. Nice.", theme.success],
+    ["failed", "Checks failed", "A check failed", theme.error],
+    ["failed", "Task failed", "Run hit a snag", theme.error],
+    ["unverified", "Changed · verification incomplete", "Checks still needed", theme.warning],
+    ["attention", "Your decision needed", "Your call from here", theme.warning],
+    ["stopped", "Stopped · unfinished", "Stopped. Not finished", theme.warning],
+  ] as const)("pairs %s color with a readable status", (phase, label, compact, color) => {
     render(
       <ActivityBar
         {...baseProps}
@@ -202,11 +161,11 @@ describe("ActivityBar task outcomes", () => {
     const { container, rerender } = render(<ActivityBar {...baseProps} activity={activity} />);
     const region = screen.getByRole("status");
     const well = glyphOf(container);
-    const art = container.querySelector(".statusrow-left .g");
+    const art = container.querySelector(".activity-glyph-art");
     const thinking = container.querySelector(".activity-label-reveal");
     rerender(<ActivityBar {...baseProps} activity={{ ...activity, tokens: 100 }} />);
     expect(container.querySelector(".activity-label-reveal")).toBe(thinking);
-    expect(container.querySelector(".statusrow-left .g")).toBe(art);
+    expect(container.querySelector(".activity-glyph-art")).toBe(art);
 
     rerender(
       <ActivityBar {...baseProps} activity={{ ...activity, label: "Writing a response…" }} />,
@@ -215,7 +174,7 @@ describe("ActivityBar task outcomes", () => {
     expect(writing).not.toBe(thinking);
     expect(writing?.textContent).toBe("Writing…");
     expect(glyphOf(container)).toBe(well);
-    expect(well?.dataset.status).toBe("run");
+    expect(well?.dataset.glyph).toBe("write");
     expect(screen.getByRole("status")).toBe(region);
 
     rerender(
@@ -228,9 +187,8 @@ describe("ActivityBar task outcomes", () => {
     expect(container.querySelector(".activity-label-reveal")).not.toBe(writing);
     expect(region.textContent).toContain("Checks passed");
     expect(region.getAttribute("aria-live")).toBe("polite");
-    expect(glyphOf(container)?.dataset.status).toBe("ok");
-    // A ring may still be fading out; the current mark has none.
-    expect(glyphOf(container)?.querySelector(".g-mark:not(.g-out) canvas.ring")).toBeNull();
+    expect(glyphOf(container)?.dataset.glyph).toBe("done");
+    expect(glyphOf(container)?.hasAttribute("data-live")).toBe(false);
   });
 
   it("keeps the live glyph and shimmer while Ken reviews without an active builder", () => {
@@ -246,8 +204,8 @@ describe("ActivityBar task outcomes", () => {
         }}
       />,
     );
-    expect(glyphOf(container)?.dataset.status).toBe("run");
-    expect(glyphOf(container)?.querySelector("canvas.ring") !== null).toBe(true);
+    expect(glyphOf(container)?.dataset.glyph).toBe("review");
+    expect(glyphOf(container)?.hasAttribute("data-live")).toBe(true);
     expect(screen.getByText("Ken reviewing…").classList.contains("shimmer-text")).toBe(true);
     expect(screen.queryByText("Response ready")).toBeNull();
   });
@@ -273,8 +231,7 @@ describe("ActivityBar task outcomes", () => {
     expect(screen.getByRole("status").textContent).not.toContain("tokens");
     expect(container.querySelector(".activity-elapsed")?.textContent).toBe("32s");
     expect(screen.getByTitle("Output tokens").textContent).toBe("1,300 tok");
-    // Changed but unchecked: it asks for a look rather than claiming done.
-    expect(glyphOf(container)?.dataset.status).toBe("ask");
+    expect(glyphOf(container)?.dataset.glyph).toBe("check");
     expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
     expect(screen.queryByText("Run the missing tests before using the changes.")).toBeNull();
     expect(container.querySelector(".activity-details")).toBeNull();
@@ -291,9 +248,8 @@ describe("ActivityBar task outcomes", () => {
         }}
       />,
     );
-    expect(glyphOf(container)?.dataset.status).toBe("ask");
-    // A ring may still be fading out; the current mark has none.
-    expect(glyphOf(container)?.querySelector(".g-mark:not(.g-out) canvas.ring")).toBeNull();
+    expect(glyphOf(container)?.dataset.glyph).toBe("ask");
+    expect(glyphOf(container)?.hasAttribute("data-live")).toBe(false);
     expect(screen.getByRole("status").textContent).toContain("Your call from here");
   });
 });
@@ -302,7 +258,7 @@ describe("ActivityBar cancellation state", () => {
   it("has no Stop of its own: the composer's send key stops runs and reviews", () => {
     const { rerender } = render(<ActivityBar {...baseProps} />);
     expect(screen.queryByRole("button", { name: /cancel/i })).toBeNull();
-    const well = screen.getByRole("status").querySelector(".g > *");
+    const well = screen.getByRole("status").querySelector(".activity-glyph");
     expect(well?.getAttribute("aria-hidden")).toBe("true");
     rerender(
       <ActivityBar
@@ -341,20 +297,20 @@ describe("ActivityBar outcome glyphs", () => {
   });
 
   it.each([
-    ["done", settled("done", "Done · checks passed"), "ok", theme.textSecondary],
-    ["stopped", settled("stopped", "Stopped · unfinished"), "idle", theme.text],
-    ["needs you", settled("attention", "Your decision needed"), "ask", theme.text],
-    ["checks failed", settled("failed", "Checks failed"), "bad", theme.text],
-    ["run failed", settled("failed", "Task failed"), "bad", theme.text],
-    ["unchecked edits", settled("done", "Changes saved"), "ok", theme.textSecondary],
-  ] as const)("%s says so in grey, led by its status", (_name, activity, status, colour) => {
+    ["done", settled("done", "Done · checks passed"), "done", theme.success],
+    ["stopped", settled("stopped", "Stopped · unfinished"), "stop", theme.warning],
+    ["needs you", settled("attention", "Your decision needed"), "ask", theme.warning],
+    ["checks failed", settled("failed", "Checks failed"), "check", theme.error],
+    ["run failed", settled("failed", "Task failed"), "fail", theme.error],
+    ["unchecked edits", settled("done", "Changes saved"), "edit", theme.success],
+  ] as const)("%s says so in its colour, led by its glyph", (_name, activity, glyph, colour) => {
     const { container } = render(
       <ActivityBar {...baseProps} running={false} activity={activity} />,
     );
     const left = container.querySelector(".statusrow-left");
     const lead = left?.firstElementChild as HTMLElement | null;
-    if (status === "idle") expect(lead?.classList.contains("activity-label-reveal")).toBe(true);
-    else expect(lead?.dataset.status).toBe(status);
+    expect(lead?.dataset.glyph).toBe(glyph);
+    expect(lead?.style.color).toBe(colour);
     const words = left?.querySelector<HTMLElement>(".activity-label-reveal > span");
     expect(words?.style.color).toBe(colour);
   });
@@ -465,83 +421,5 @@ describe("ActivityBar timer", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-});
-
-describe("ActivityBar Fixes badge", () => {
-  const badge = (patch: Partial<FixAllState>): FixAllBadge => {
-    const b = fixAllBadge({ ...FIX_RUNNING, ...patch });
-    if (!b) throw new Error("no badge");
-    return b;
-  };
-
-  it("shows the count, the bar and the phase, beside the Plan badge", () => {
-    const onOpen = vi.fn();
-    const { container } = render(
-      <ActivityBar
-        {...baseProps}
-        planTotal={3}
-        planDone={1}
-        fixes={badge({})}
-        onOpenFixes={onOpen}
-      />,
-    );
-    const key = screen.getByRole("button", { name: /^Fixes, 14\/41/ });
-    expect(key.getAttribute("title")).toBe("Phase: Correctness");
-    expect(key.getAttribute("aria-haspopup")).toBe("dialog");
-    expect(key.querySelector(".plan-steps-bar")?.getAttribute("style")).toContain("--p: 34");
-    // The status line's own ring already says it's working; the badge carries none.
-    expect(key.querySelector("canvas.ring")).toBeNull();
-    // The Plan badge first, the Fixes key after it in the same row.
-    const row = container.querySelector(".statusrow");
-    const badges = [...(row?.querySelectorAll(".plan-steps-running") ?? [])];
-    expect(badges.map((b) => b.textContent)).toEqual([
-      "Plan1/3",
-      expect.stringMatching(/^Fixes14\/41/),
-    ]);
-    key.click();
-    expect(onOpen).toHaveBeenCalledTimes(1);
-  });
-
-  it("says how many were set aside and what it does between steps", () => {
-    const { rerender } = render(<ActivityBar {...baseProps} fixes={badge({ step: "checking" })} />);
-    expect(screen.getByText("2 set aside")).toBeTruthy();
-    expect(screen.getByText("Checking…")).toBeTruthy();
-    rerender(<ActivityBar {...baseProps} fixes={badge({ step: "committing" })} />);
-    expect(screen.getByText("Committing…")).toBeTruthy();
-    rerender(<ActivityBar {...baseProps} fixes={badge({ step: "picking" })} />);
-    expect(screen.getByText("Picking next…")).toBeTruthy();
-    rerender(<ActivityBar {...baseProps} fixes={badge({ step: "fixing" })} />);
-    expect(screen.queryByText("Checking…")).toBeNull();
-    rerender(<ActivityBar {...baseProps} fixes={badge({ status: "gate", step: null })} />);
-    expect(screen.getByText("Waiting for you")).toBeTruthy();
-  });
-
-  it("stays while the agent is idle during a run", () => {
-    render(<ActivityBar {...baseProps} running={false} fixes={badge({ step: "picking" })} />);
-    expect(screen.getByRole("button", { name: /^Fixes/ })).toBeTruthy();
-  });
-
-  it("shows the final summary until dismissed, and nothing when idle", () => {
-    const done = badge({
-      status: "done",
-      step: null,
-      done: Array.from({ length: 39 }, () => FIX_DONE),
-      setAside: [FIX_ASIDE, FIX_ASIDE],
-      needsYou: [FIX_GROUP.findings[0]!],
-    });
-    const { rerender, container } = render(
-      <ActivityBar {...baseProps} running={false} fixes={done} />,
-    );
-    expect(screen.getByText("39 fixed · 2 set aside · 1 needs you")).toBeTruthy();
-    expect(container.querySelector(".fixes-badge .plan-steps-bar")).toBeNull();
-    expect(container.querySelector(".fixes-badge .g")).toBeTruthy();
-    expect(fixAllBadge({ ...FIX_RUNNING, status: "idle" })).toBeNull();
-    // A start its first checks refused stays findable, even with the dialog hidden.
-    expect(fixAllBadge({ ...FIX_RUNNING, status: "stopped", branch: null })?.text).toBe(
-      "Didn't start",
-    );
-    rerender(<ActivityBar {...baseProps} running={false} fixes={null} />);
-    expect(screen.queryByRole("button", { name: /^Fixes/ })).toBeNull();
   });
 });

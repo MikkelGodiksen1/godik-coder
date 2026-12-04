@@ -10,10 +10,7 @@ import { getChecklist, type ChecklistSnapshot } from "./agent";
 
 afterEach(() => clearMocks());
 
-// The wire may omit detectionWarnings; getChecklist fills it in.
-type WireSnapshot = Omit<ChecklistSnapshot, "detectionWarnings">;
-
-function snapshot(): WireSnapshot {
+function snapshot(): ChecklistSnapshot {
   return {
     staleAfterDays: 30,
     items: [
@@ -33,8 +30,6 @@ function snapshot(): WireSnapshot {
         summary: "Tests passed",
         findings: [],
         evidence: ["Ran the test suite"],
-        accepted: [],
-        changedSinceCheck: false,
         detection: null,
         runPrompt: "Report only",
       },
@@ -56,7 +51,7 @@ describe("getChecklist boundary", () => {
     expect(await getChecklist()).toEqual({ ...value, detectionWarnings: [] });
   });
 
-  const invalid: [string, (value: WireSnapshot) => unknown][] = [
+  const invalid: [string, (value: ChecklistSnapshot) => unknown][] = [
     ["duplicate ids", (value) => ({ ...value, items: [...value.items, ...value.items] })],
     [
       "invalid date",

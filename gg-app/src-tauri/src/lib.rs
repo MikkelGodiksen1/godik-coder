@@ -151,7 +151,6 @@ pub fn run() {
             ..Default::default()
         })
         .manage(Windows::default())
-        .manage(windows::PendingReveals::default())
         .manage(RestoreTargets::default())
         .manage(AppExiting::default())
         .manage(FocusedWindow::default())
@@ -172,6 +171,7 @@ pub fn run() {
             paths::open_permissions_settings,
             commands::files::read_dropped_file_attachment,
             commands::files::open_project_path,
+            commands::files::open_image_data,
             commands::files::read_chat_image,
             commands::files::save_chat_image,
             commands::files::open_url,
@@ -244,10 +244,8 @@ pub fn run() {
             commands::agent::agent_commands,
             windows::setup_windows,
             windows::new_window,
-            windows::open_session_window,
             windows::open_whatsnew_window,
             windows::reveal_whatsnew_window,
-            windows::reveal_window,
             windows::select_project,
             commands::agent_admin::agent_projects,
             commands::agent_admin::agent_goals,
@@ -304,8 +302,7 @@ pub fn run() {
             settings::window_restore_target,
             tray::window_tray_intent,
             tray::set_update_available,
-            tray::set_remote_active,
-            tray::set_tray_background
+            tray::set_remote_active
         ])
         .setup(|app| {
             // Windows-only: track per-window minimized state so restoring one

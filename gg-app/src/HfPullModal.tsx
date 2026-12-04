@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
+import { theme } from "./theme";
 import { Modal } from "./Modal";
 import { ModalDismissButton } from "./modal-embed";
 import { ListSkeleton } from "./Skeleton";
@@ -13,7 +14,6 @@ import {
   type HfSearchResult,
   type SidecarEvent,
 } from "./agent";
-import { Field, FormActions, FormField, Pill, SetNote, SetRow, Val } from "./settings-ui";
 
 interface Props {
   onClose: () => void;
@@ -45,8 +45,6 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
   const [highlight, setHighlight] = useState(0);
   const [pull, setPull] = useState<HfPullState | null>(null);
   const [starting, setStarting] = useState(false);
-  const searchId = useId();
-  const searchHintId = useId();
 
   // Adopt a still-running pull (opened mid-download), but never a finished one
   // from a previous session with this modal.
@@ -140,42 +138,41 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
     <Modal title="Add a Hugging Face model" onClose={onClose} className="hf-modal">
       {!pull && (
         <>
-          <FormField
-            label="Search"
-            htmlFor={searchId}
-            hintId={searchHintId}
-            hint="Search Hugging Face, then pick a model to download with Ollama."
-          >
-            <Field
-              id={searchId}
-              wide
-              value={query}
-              placeholder="qwen3 coder, smollm2, llama…"
-              autoFocus
-              role="combobox"
-              aria-expanded={results !== null && results.length > 0}
-              aria-controls="hf-search-results"
-              aria-activedescendant={
-                results && results.length > 0 ? `hf-result-${highlight}` : undefined
-              }
-              aria-autocomplete="list"
-              aria-label="Search Hugging Face models"
-              aria-describedby={searchHintId}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={onKeyDown}
-            />
-          </FormField>
+          <div className="modal-label" style={{ color: theme.textMuted }}>
+            Search Hugging Face, then pick a model to download with Ollama.
+          </div>
+          <input
+            className="modal-input"
+            style={{ color: theme.text, background: theme.inputBackground, width: "100%" }}
+            value={query}
+            placeholder="qwen3 coder, smollm2, llama…"
+            autoFocus
+            role="combobox"
+            aria-expanded={results !== null && results.length > 0}
+            aria-controls="hf-search-results"
+            aria-activedescendant={
+              results && results.length > 0 ? `hf-result-${highlight}` : undefined
+            }
+            aria-autocomplete="list"
+            aria-label="Search Hugging Face models"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onKeyDown}
+          />
 
           {searching && <ListSkeleton rows={3} />}
 
-          {!searching && searchError && <SetNote tone="bad">{searchError}</SetNote>}
-
-          {!searching && results && results.length === 0 && !searchError && (
-            <SetNote>No GGUF models matched. Try a shorter search.</SetNote>
+          {!searching && searchError && (
+            <div className="login-status" style={{ color: theme.error }} role="alert">
+              {searchError}
+            </div>
           )}
 
-          {/* A combobox's listbox: the field keeps focus and Enter or a click
-              picks the highlighted option, so the rows hold no buttons. */}
+          {!searching && results && results.length === 0 && !searchError && (
+            <div className="hf-empty" style={{ color: theme.textMuted }}>
+              No GGUF models matched. Try a shorter search.
+            </div>
+          )}
+
           {!searching && results && results.length > 0 && (
             <ul
               id="hf-search-results"
@@ -189,45 +186,39 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
                   id={`hf-result-${i}`}
                   role="option"
                   aria-selected={i === highlight}
+                  className="hf-result"
+                  style={{
+                    borderColor: i === highlight ? theme.borderStrong : "transparent",
+                    color: theme.text,
+                  }}
                   onMouseEnter={() => setHighlight(i)}
                   onClick={() => void start(r.id)}
                 >
-                  <SetRow
-                    name={r.id}
-                    desc={`${formatCount(r.downloads)} downloads · ${formatCount(r.likes)} likes`}
-                    on={i === highlight}
-                  >
-                    {i === highlight && <Val>Download</Val>}
-                  </SetRow>
+                  <span className="hf-result-name">{r.id}</span>
+                  <span className="hf-result-meta" style={{ color: theme.textDim }}>
+                    {formatCount(r.downloads)} downloads · {formatCount(r.likes)} likes
+                  </span>
                 </li>
               ))}
             </ul>
           )}
-          {!searching && starting && <SetNote>Starting download…</SetNote>}
+          {!searching && starting && (
+            <div className="login-status" style={{ color: theme.textMuted }}>
+              Starting download…
+            </div>
+          )}
         </>
       )}
 
       {pull && (
         <div aria-live="polite">
-          <SetRow
-            name={pull.model}
-            desc={
-              (pull.sizeBytes > 0 ? `${formatSize(pull.sizeBytes)} · ` : "") +
-              (pull.tag ? `${pull.tag} quant` : "default file")
-            }
-            on={done}
-          >
-            {done && (
-              <Val glyph="✓" tone="ok">
-                Installed
-              </Val>
-            )}
-            {failed && (
-              <Val glyph="×" tone="bad">
-                Failed
-              </Val>
-            )}
-          </SetRow>
+          <div className="hf-install-name" style={{ color: theme.text }}>
+            {pull.model}
+          </div>
+          <div className="hf-install-sub" style={{ color: theme.textDim }}>
+            {pull.sizeBytes > 0 ? `${formatSize(pull.sizeBytes)} · ` : ""}
+            {pull.tag ? `${pull.tag} quant` : "default file"}
+          </div>
 
           {installing && (
             <>
@@ -238,36 +229,50 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
                 aria-valuemax={100}
                 aria-valuenow={Math.round(pull.percent)}
                 aria-label={`Downloading ${pull.model}`}
+                style={{ background: theme.inputBackground }}
               >
                 <div
                   className="hf-progress-fill"
                   style={{ width: `${Math.min(100, Math.max(2, pull.percent))}%` }}
                 />
               </div>
-              <SetNote>
+              <div className="hf-progress-line" style={{ color: theme.textMuted }}>
                 {pull.phase === "preparing" && "Contacting Ollama…"}
                 {pull.phase === "downloading" &&
                   (pull.detail?.trim() || `${Math.round(pull.percent)}% downloaded`)}
                 {pull.phase === "verifying" && "Verifying download…"}
-              </SetNote>
+              </div>
             </>
           )}
 
-          {done && <SetNote>It's in Ollama, ready to pick in the model selector.</SetNote>}
+          {done && (
+            <div className="login-status" style={{ color: theme.success }}>
+              Installed. It's in Ollama, ready to pick in the model selector.
+            </div>
+          )}
 
-          {failed && <SetNote tone="bad">{pull.error ?? "The download failed."}</SetNote>}
+          {failed && (
+            <div className="login-status" style={{ color: theme.error }} role="alert">
+              {pull.error ?? "The download failed."}
+            </div>
+          )}
         </div>
       )}
 
-      <FormActions>
+      <div className="modal-actions">
         {installing && (
-          <Pill className="lead" onClick={() => void hfPullCancel()}>
+          <button
+            className="modal-btn"
+            style={{ marginRight: "auto", color: theme.error }}
+            onClick={() => void hfPullCancel()}
+          >
             Cancel download
-          </Pill>
+          </button>
         )}
         {(done || failed) && (
-          <Pill
-            className="lead"
+          <button
+            className="modal-btn"
+            style={{ marginRight: "auto" }}
             onClick={() => {
               setPull(null);
               setQuery("");
@@ -275,12 +280,12 @@ export function HfPullModal({ onClose }: Props): React.ReactElement {
             }}
           >
             Download another
-          </Pill>
+          </button>
         )}
         <ModalDismissButton onClick={onClose}>
           {done ? "Done" : installing ? "Hide" : "Close"}
         </ModalDismissButton>
-      </FormActions>
+      </div>
     </Modal>
   );
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   addLocalEndpoint,
   getLocalModels,
@@ -110,14 +110,11 @@ describe("LocalModelsModal", () => {
     expect(await screen.findByText("Ollama")).toBeTruthy();
     expect(screen.getByText("3 models")).toBeTruthy();
     expect(screen.getByText("262K ctx")).toBeTruthy();
-    expect(
-      within(screen.getByRole("list", { name: "Models on Ollama" })).getAllByRole("listitem"),
-    ).toHaveLength(3);
 
     // Capabilities would overflow the row as chips, so they live in the tooltip.
     const tooltip = screen
       .getByText("qwen3-coder:30b")
-      .closest('[role="listitem"]')!
+      .closest(".local-model-row")!
       .getAttribute("title")!;
     expect(tooltip).toContain("Ollama");
     expect(tooltip).toContain("Context: 262,144 tokens");
@@ -131,10 +128,10 @@ describe("LocalModelsModal", () => {
 
     expect(screen.getByText("8K ctx?")).toBeTruthy();
     expect(
-      screen.getByText("mystery-gguf").closest('[role="listitem"]')!.getAttribute("title"),
+      screen.getByText("mystery-gguf").closest(".local-model-row")!.getAttribute("title"),
     ).toContain("Context: unknown — assuming 8,192 tokens");
     // A tool-less model shows the blocking reason inline instead of a size.
-    expect(screen.getByText("gemma3:4b").closest('[role="listitem"]')!.textContent).toContain(
+    expect(screen.getByText("gemma3:4b").closest(".local-model-row")!.textContent).toContain(
       "no tool calling",
     );
   });
@@ -149,7 +146,7 @@ describe("LocalModelsModal", () => {
   it("flags a model with no tool calling and says why", async () => {
     render(<LocalModelsModal onClose={vi.fn()} />);
 
-    const row = (await screen.findByText("gemma3:4b")).closest('[role="listitem"]')!;
+    const row = (await screen.findByText("gemma3:4b")).closest(".local-model-row")!;
     // Informational row, not a control — selection lives in the footer picker.
     expect(row.tagName).toBe("DIV");
     expect(row.querySelector("button")).toBeNull();
@@ -160,7 +157,7 @@ describe("LocalModelsModal", () => {
   it("never switches the model from this screen", async () => {
     render(<LocalModelsModal onClose={vi.fn()} />);
 
-    fireEvent.click((await screen.findByText("qwen3-coder:30b")).closest('[role="listitem"]')!);
+    fireEvent.click((await screen.findByText("qwen3-coder:30b")).closest(".local-model-row")!);
 
     expect(switchModelMock).not.toHaveBeenCalled();
   });

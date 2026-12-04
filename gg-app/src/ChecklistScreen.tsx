@@ -1,11 +1,16 @@
 import { useState } from "react";
+import {
+  CheckCircleIcon,
+  CircleIcon,
+  ClockClockwiseIcon,
+  HourglassIcon,
+  ListChecksIcon,
+  MinusCircleIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react";
 import type { ChecklistEntry, ChecklistSnapshot } from "./agent";
 import { SettingsTabBar, type SettingsTab } from "./SettingsTabBar";
-import { PixelCheck } from "./PixelCheck";
-import { Pill } from "./settings-ui";
-import { StatusGlyph } from "./StatusGlyph";
 import "./ChecklistScreen.css";
-import { RowsSkeleton } from "./Skeleton";
 
 export type ChecklistLoad =
   { kind: "loading" } | { kind: "error" } | { kind: "ready"; snapshot: ChecklistSnapshot };
@@ -27,18 +32,17 @@ interface ChecklistScreenProps {
 type Filter = "all" | "review" | "findings";
 const PANEL_ID = "checklist-panel";
 const TABS: readonly SettingsTab<Filter>[] = [
-  { id: "all", label: "All checks", icon: "list" },
-  { id: "review", label: "Needs review", icon: "history" },
-  { id: "findings", label: "Findings", icon: "warn" },
+  { id: "all", label: "All checks", icon: ListChecksIcon },
+  { id: "review", label: "Needs review", icon: ClockClockwiseIcon },
+  { id: "findings", label: "Findings", icon: WarningCircleIcon },
 ];
-/** The sidebar's marks: ? waits on you (findings, a due review), – not for this project; a passed check draws PixelCheck. */
-const STATUS_MARK = {
-  "not-run": "",
-  "not-applicable": "–",
-  due: "?",
-  passed: "",
-  "needs-work": "?",
-  checking: "",
+const STATUS_ICONS = {
+  "not-run": CircleIcon,
+  "not-applicable": MinusCircleIcon,
+  due: ClockClockwiseIcon,
+  passed: CheckCircleIcon,
+  "needs-work": WarningCircleIcon,
+  checking: HourglassIcon,
 };
 
 function checkedDate(value: string): string {
@@ -113,11 +117,17 @@ export function ChecklistScreen({
           className={`settings-page checklist-page${switched ? " is-switching" : ""}${empty ? " is-empty" : ""}`}
         >
           <div className="settings-panel">
-            {load.kind === "loading" && <RowsSkeleton rows={6} label="Reading project setup…" />}
+            {load.kind === "loading" && (
+              <p className="checklist-note" role="status">
+                Reading project setup…
+              </p>
+            )}
             {load.kind === "error" && (
               <div className="checklist-note" role="alert">
                 <p>Couldn't read the checklist.</p>
-                <Pill onClick={onRetry}>Try again</Pill>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={onRetry}>
+                  Try again
+                </button>
               </div>
             )}
             {load.kind === "ready" && (
@@ -153,6 +163,7 @@ export function ChecklistScreen({
                       const checking = activeId === item.id;
                       const message = notice?.id === item.id ? notice.message : null;
                       const state = checking ? "checking" : message ? "needs-work" : item.status;
+                      const StatusIcon = STATUS_ICONS[state];
                       return (
                         <div className="checklist-entry" data-state={state} key={item.id}>
                           <div className="checklist-entry-row">
@@ -164,15 +175,12 @@ export function ChecklistScreen({
                               title={item.description}
                               onPointerDown={(event) => event.currentTarget.blur()}
                             >
-                              <span className="checklist-entry-icon" aria-hidden="true">
-                                {state === "checking" ? (
-                                  <StatusGlyph status="run" />
-                                ) : state === "passed" ? (
-                                  <PixelCheck />
-                                ) : (
-                                  STATUS_MARK[state]
-                                )}
-                              </span>
+                              <StatusIcon
+                                className="checklist-entry-icon"
+                                size={24}
+                                weight={state === "passed" ? "fill" : "regular"}
+                                aria-hidden="true"
+                              />
                               <span className="checklist-entry-copy">
                                 <span className="checklist-entry-title">{item.title}</span>{" "}
                                 <span className="checklist-entry-status" aria-live="polite">
@@ -180,8 +188,9 @@ export function ChecklistScreen({
                                 </span>
                               </span>
                             </div>
-                            <Pill
-                              className="checklist-check"
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost checklist-check"
                               aria-label={`Check ${item.title}`}
                               aria-disabled={running || item.runPrompt === null}
                               title={
@@ -197,7 +206,7 @@ export function ChecklistScreen({
                               }}
                             >
                               {checking ? "Checking…" : "Check"}
-                            </Pill>
+                            </button>
                           </div>
                         </div>
                       );

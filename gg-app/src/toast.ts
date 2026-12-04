@@ -11,13 +11,6 @@ export interface Toast {
   tone: ToastTone;
   /** Auto-dismiss after this many ms (0 = sticky). */
   duration: number;
-  /** One button beside the words, e.g. Open a pull request. */
-  action?: ToastAction;
-}
-
-export interface ToastAction {
-  label: string;
-  onClick: () => void;
 }
 
 type Listener = (toasts: Toast[]) => void;
@@ -82,12 +75,11 @@ export function toast(
   message: string,
   tone: ToastTone = "info",
   duration = tone === "error" ? 0 : DEFAULT_DURATION_MS,
-  action?: ToastAction,
 ): number {
   const existing = toasts.find((t) => t.message === message && t.tone === tone);
   if (existing) return existing.id;
   const id = ++seq;
-  toasts = [...toasts, { id, message, tone, duration, ...(action ? { action } : {}) }];
+  toasts = [...toasts, { id, message, tone, duration }];
   if (tone === "warning" || tone === "error") playSound("warning");
   emit();
   if (duration > 0) {

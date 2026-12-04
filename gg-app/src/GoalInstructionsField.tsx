@@ -1,6 +1,6 @@
 import { GOALS_NAME } from "./brand";
 import { useId } from "react";
-import { FormField, TextArea } from "./settings-ui";
+import { theme } from "./theme";
 
 /** Mirrors the sidecar's limit in ggcoder `core/goals-store.ts`. */
 export const GOAL_INSTRUCTIONS_MAX = 4000;
@@ -31,15 +31,17 @@ export function GoalInstructionsField({
   const id = useId();
   const hintId = useId();
   return (
-    <FormField
-      label="Instructions"
-      optional
-      htmlFor={id}
-      hintId={hintId}
-      hint={`Rules for the whole goal. ${GOALS_NAME} and its workers follow them throughout.`}
-    >
-      <TextArea
+    <>
+      <label className="modal-label" htmlFor={id}>
+        Instructions{" "}
+        <span className="goal-optional" style={{ color: theme.textDim }}>
+          (optional)
+        </span>
+      </label>
+      <textarea
         id={id}
+        className="modal-input goal-textarea"
+        style={{ color: theme.text, background: theme.inputBackground }}
         value={value}
         maxLength={GOAL_INSTRUCTIONS_MAX}
         rows={3}
@@ -48,6 +50,9 @@ export function GoalInstructionsField({
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
       />
-    </FormField>
+      <div id={hintId} className="modal-hint" style={{ color: theme.textDim }}>
+        {`Rules for the whole goal. ${GOALS_NAME} and its workers follow them throughout.`}
+      </div>
+    </>
   );
 }

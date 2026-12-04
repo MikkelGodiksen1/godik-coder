@@ -144,7 +144,7 @@ export function ModelSelect({
   const activeLocal = models.find((model) => model.id === currentModel && model.local);
   // Which machine/server is answering matters when a local model is active.
   const triggerTitle =
-    unavailableReason ?? (activeLocal?.endpoint ? `${title}\n${activeLocal.endpoint}` : title);
+    unavailableReason ?? (activeLocal?.endpoint ? `${title} — ${activeLocal.endpoint}` : title);
   // Dim to match every other disabled control in the footer, so "you can't use
   // this right now" is visible before the click rather than after it.
   //
@@ -226,8 +226,7 @@ export function ModelSelect({
         role="menuitemradio"
         aria-checked={active}
         disabled={toolless}
-        data-active={active || undefined}
-        data-toolless={toolless || undefined}
+        style={{ color: toolless ? theme.textDim : active ? theme.primary : theme.text }}
         onClick={() => chooseModel(model.id)}
         title={
           toolless
@@ -255,7 +254,6 @@ export function ModelSelect({
           value={value}
           disabled={unavailable}
           title={triggerTitle}
-          data-tip="split"
           aria-label={title}
           onChange={(event) => {
             const next = event.target.value;
@@ -306,7 +304,6 @@ export function ModelSelect({
         style={{ color: controlColor }}
         disabled={unavailable}
         title={triggerTitle}
-        data-tip="split"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -322,8 +319,9 @@ export function ModelSelect({
             role="menu"
             aria-label={title}
             onKeyDown={moveMenuFocus}
+            style={{ background: theme.surface2, borderColor: theme.border }}
           >
-            <div className="model-menu-title" aria-hidden="true">
+            <div className="model-menu-title" style={{ color: theme.textMuted }} aria-hidden="true">
               {title}
             </div>
             <div ref={scrollRef} className="pop-scroll model-menu-scroll" onScroll={onScroll}>
@@ -332,7 +330,7 @@ export function ModelSelect({
                   className="model-menu-item model-menu-follow"
                   role="menuitemradio"
                   aria-checked={following}
-                  data-active={following || undefined}
+                  style={{ color: following ? theme.primary : theme.text }}
                   onClick={chooseFollow}
                   title={`Use whatever model ${followLabel} is using`}
                 >
@@ -343,7 +341,7 @@ export function ModelSelect({
                 <div key={group.key} className="model-menu-section">
                   <div
                     className="model-menu-subtitle"
-
+                    style={{ color: theme.textMuted }}
                     aria-hidden="true"
                   >
                     {group.label}

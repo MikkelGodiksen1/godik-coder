@@ -1,13 +1,13 @@
 import { CODER_NAME, MENTOR_NAME } from "./brand";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { PixelIcon } from "./PixelIcon";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpIcon } from "@phosphor-icons/react";
 import { useDialogFocus } from "./dialog-focus";
 import { theme } from "./theme";
 import { Markdown } from "./Markdown";
 import { ShimmerText } from "./ShimmerText";
 import { CritterLine } from "./CritterLine";
-import { PAYOFF_MS, PlanCrew, stepItemsIn, type CrewHover, type CrewOutcome } from "./PlanCrew";
-import { CRITTERS, hashKey, pickCritter } from "./critter-sprites";
+import { PlanCritters } from "./PlanCritters";
+import { hashKey, pickCritter } from "./critter-sprites";
 import { countPlanSteps } from "./plan-steps";
 import { autosizeComposer } from "./composer-autosize";
 
@@ -21,22 +21,13 @@ interface Props {
   onAccept: () => void;
   onFeedback: (feedback: string) => void;
   onReject: () => void;
-  /** The decided box has played out (payoff, then dissolve): it can go. */
-  onDone?: () => void;
   /** Injected for tests; defaults to Math.random (critter crew, terrain, intro). */
   random?: () => number;
 }
 
-/** Longest the exit dissolve may keep the box up if `animationend` never fires.
+/** Longest the exit dissolve may hold a decision if `animationend` never fires.
  *  Must stay longer than `--dur-plan-out` in App.css; scripts/motion-tokens.test.mjs enforces it. */
 const EXIT_FALLBACK_MS = 420;
-
-/** The status line while a decision's payoff plays. */
-const OUTCOME_LINE: Readonly<Record<CrewOutcome, string>> = {
-  accept: "Plan approved. The crew is on it",
-  reject: "Plan rejected",
-  feedback: "Sending your notes",
-};
 
 const INTRO_LINES = [
   "A critter drafted your plan. Have a read",
@@ -57,9 +48,7 @@ function prefersReducedMotion(): boolean {
  * it reads as part of the workspace: a header strip, the plan where the
  * transcript sits, a critter crew above the deck, and the workspace deck with
  * the feedback box and the decision keys (Reject / Accept) beside send. It
- * dissolves in. A decision runs the moment it's chosen (so it reaches this
- * conversation even if the window switches), then the crew plays it out and
- * the box dissolves.
+ * dissolves in, and dissolves out before the chosen decision runs.
  */
 export function PlanReviewModal({
   content,
@@ -67,45 +56,19 @@ export function PlanReviewModal({
   onAccept,
   onFeedback,
   onReject,
-  onDone,
   random = Math.random,
 }: Props): React.ReactElement {
   const [feedback, setFeedback] = useState("");
-  // Dissolving out after a decision.
-  const [leaving, setLeaving] = useState(false);
-  // The decision whose payoff the crew is playing, before the dissolve.
-  const [outcome, setOutcome] = useState<CrewOutcome | null>(null);
-  const [hover, setHover] = useState<CrewHover>(null);
-  const [hotStep, setHotStep] = useState(-1);
+  // The decision waiting for the exit dissolve to finish; null while open.
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const decidedRef = useRef(false);
-  const doneRef = useRef(false);
-  const onDoneRef = useRef(onDone);
-  useEffect(() => {
-    onDoneRef.current = onDone;
-  });
-  const finish = useCallback((): void => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    onDoneRef.current?.();
-  }, []);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const docRef = useRef<HTMLDivElement>(null);
-  const locked = outcome !== null || leaving;
   // No Escape handler: every outcome here (accept, revise, reject) is a real
   // decision, so Escape must not quietly pick one.
   useDialogFocus(dialogRef);
 
   const [seed] = useState(() => Math.floor(random() * 0x7fffffff).toString(36));
-  // A small crew on the plan's floor while it waits for you.
-  const [planCrew] = useState(() =>
-    [...CRITTERS]
-      .map((c) => ({ id: c.id, k: random() }))
-      .sort((a, b) => a.k - b.k)
-      .slice(0, 4)
-      .map((c) => c.id),
-  );
   const critter = useMemo(() => pickCritter(undefined, `plan-review:${seed}`, new Set()), [seed]);
   const intro = INTRO_LINES[hashKey(seed) % INTRO_LINES.length] ?? INTRO_LINES[0];
   const steps = useMemo(() => countPlanSteps(content), [content]);
@@ -115,50 +78,31 @@ export function PlanReviewModal({
     autosizeComposer(inputRef.current, null);
   }, [feedback]);
 
-  // The box goes once the dissolve lands; the fallback covers a skipped
-  // animation (hidden window, animations disabled) so it never hangs.
+  // Hold the decision until the dissolve lands; the fallback covers a skipped
+  // animation (hidden window, animations disabled) so a choice never hangs.
   useEffect(() => {
     if (!leaving) return;
-    const timer = window.setTimeout(finish, EXIT_FALLBACK_MS);
+    const timer = window.setTimeout(leaving, EXIT_FALLBACK_MS);
     return () => window.clearTimeout(timer);
-  }, [leaving, finish]);
+  }, [leaving]);
 
-  // The crew plays the decision's payoff, then the review dissolves out. A
-  // timer, not the canvas, so a hidden window never holds the box up.
-  useEffect(() => {
-    if (!outcome) return;
-    const timer = window.setTimeout(() => setLeaving(true), PAYOFF_MS[outcome]);
-    return () => window.clearTimeout(timer);
-  }, [outcome]);
-
-  const decide = (kind: CrewOutcome, run: () => void): void => {
+  const decide = (run: () => void): void => {
     if (decidedRef.current) return;
     decidedRef.current = true;
-    run();
-    if (prefersReducedMotion()) {
-      finish();
-      return;
-    }
-    setHover(null);
-    setOutcome(kind);
+    let ran = false;
+    const once = (): void => {
+      if (ran) return;
+      ran = true;
+      run();
+    };
+    if (prefersReducedMotion()) once();
+    else setLeaving(() => once);
   };
 
   const trimmed = feedback.trim();
   const sendFeedback = (): void => {
-    if (trimmed) decide("feedback", () => onFeedback(trimmed));
+    if (trimmed) decide(() => onFeedback(trimmed));
   };
-  // Pointing at a step lights its stake on the floor.
-  const pointAt = (target: EventTarget): void => {
-    const li = target instanceof Element ? target.closest("li") : null;
-    const index = li ? stepItemsIn(docRef.current).indexOf(li as HTMLLIElement) : -1;
-    setHotStep((current) => (current === index ? current : index));
-  };
-  const hoverKey = (key: Exclude<CrewHover, null>) => ({
-    onPointerEnter: () => setHover(key),
-    onPointerLeave: () => setHover((h) => (h === key ? null : h)),
-    onFocus: () => setHover(key),
-    onBlur: () => setHover((h) => (h === key ? null : h)),
-  });
 
   return (
     <div
@@ -169,8 +113,7 @@ export function PlanReviewModal({
       aria-label="Review plan"
       tabIndex={-1}
       onAnimationEnd={(e) => {
-        if (e.target === e.currentTarget && e.animationName === "plan-dissolve-out" && leaving)
-          finish();
+        if (e.target === e.currentTarget && e.animationName === "plan-dissolve-out") leaving?.();
       }}
     >
       <header className="plan-review-head" data-tauri-drag-region>
@@ -184,16 +127,11 @@ export function PlanReviewModal({
         )}
       </header>
 
-      <div ref={bodyRef} className="plan-review-body" role="region" aria-label="Plan" tabIndex={0}>
+      <div className="plan-review-body" role="region" aria-label="Plan" tabIndex={0}>
         <div className="plan-review-intro">
-          <CritterLine critter={critter} tone="working" text={intro} />
+          <CritterLine critter={critter} tone="working" color={theme.warning} text={intro} />
         </div>
-        <div
-          ref={docRef}
-          className="plan-review-doc"
-          onPointerOver={(e) => pointAt(e.target)}
-          onPointerLeave={() => setHotStep(-1)}
-        >
+        <div className="plan-review-doc">
           <Markdown>{content || "_(plan is empty)_"}</Markdown>
         </div>
       </div>
@@ -202,17 +140,7 @@ export function PlanReviewModal({
           the next step of the chat. Accept and Reject are keys beside send,
           where Enhance sits in the chat. */}
       <div className="plan-review-dock">
-        <div className="plan-review-lane">
-          <PlanCrew
-            critters={planCrew}
-            steps={steps}
-            hotStep={hotStep}
-            hover={hover}
-            outcome={outcome}
-            scrollRef={bodyRef}
-            random={random}
-          />
-        </div>
+        <PlanCritters random={random} />
         <div className="deck plan-review-deck" data-plan-mode>
           <div className="deck-main">
             <div className="deck-status">
@@ -226,14 +154,12 @@ export function PlanReviewModal({
                       aria-atomic="true"
                     >
                       <span className="activity-label-reveal">
-                        {outcome ? (
-                          <span className="plan-review-call">{OUTCOME_LINE[outcome]}</span>
-                        ) : kenReviewing ? (
+                        {kenReviewing ? (
                           <ShimmerText base={theme.ken} bright={theme.text}>
                             {MENTOR_NAME} is reviewing it. Your call still wins
                           </ShimmerText>
                         ) : (
-                          <span className="plan-review-call">Your call on the plan</span>
+                          <span style={{ color: theme.warning }}>Your call on the plan</span>
                         )}
                       </span>
                     </span>
@@ -256,7 +182,7 @@ export function PlanReviewModal({
                       value={feedback}
                       aria-label="Feedback on the plan"
                       placeholder={`Tell ${CODER_NAME} what to change in the plan…`}
-                      readOnly={locked}
+                      readOnly={leaving !== null}
                       data-modal-initial-focus
                       onChange={(e) => setFeedback(e.target.value)}
                       onKeyDown={(e) => {
@@ -271,9 +197,8 @@ export function PlanReviewModal({
                     <button
                       type="button"
                       className="key key-sm plan-review-reject"
-                      disabled={locked}
-                      onClick={() => decide("reject", onReject)}
-                      {...hoverKey("reject")}
+                      disabled={leaving !== null}
+                      onClick={() => decide(onReject)}
                     >
                       Reject
                     </button>
@@ -282,9 +207,8 @@ export function PlanReviewModal({
                     <button
                       type="button"
                       className={`key key-sm plan-review-accept${trimmed ? "" : " primary"}`}
-                      disabled={locked}
-                      onClick={() => decide("accept", onAccept)}
-                      {...hoverKey("accept")}
+                      disabled={leaving !== null}
+                      onClick={() => decide(onAccept)}
                     >
                       Accept plan
                     </button>
@@ -293,10 +217,10 @@ export function PlanReviewModal({
                       className="icon-circle icon-circle-primary"
                       title="Send feedback (Enter)"
                       aria-label="Send feedback"
-                      disabled={!trimmed || locked}
+                      disabled={!trimmed || leaving !== null}
                       onClick={sendFeedback}
                     >
-                      <PixelIcon name="send" />
+                      <ArrowUpIcon size={16} />
                     </button>
                   </div>
                 </div>

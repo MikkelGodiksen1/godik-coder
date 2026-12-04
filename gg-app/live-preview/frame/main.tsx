@@ -5,11 +5,9 @@
 import "../../src/App.css";
 import "../../src/Deck.css";
 import "../../src/Trophies.css";
-import "../../src/Studio.css";
 import "./live.css";
 import {
   StrictMode,
-  type DragEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,24 +16,19 @@ import {
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatCircleDotsIcon, CursorClickIcon } from "@phosphor-icons/react";
+import { ChatCircleDotsIcon, CursorClickIcon, MinusIcon } from "@phosphor-icons/react";
 import { Deck, type DeckPanelId } from "../../src/Deck";
 import { ActivityBar } from "../../src/ActivityBar";
 import { Composer } from "../../src/Composer";
-import type { LiveToolEntry } from "../../src/transcript-item";
+import type { LiveToolEntry } from "../../src/LiveToolPanel";
 import { PromptSendProvider } from "../../src/Markdown";
 import { TranscriptRow } from "../../src/TranscriptRow";
 import type { Item } from "../../src/transcript-item";
 import { useAgentEvents } from "../../src/useAgentEvents";
-import type { PlanDecision } from "../../src/PlanDecisionNotice";
 import { createLiveTextStore, LiveTextContext } from "../../src/live-text";
 import { createEntranceLifetime } from "../../src/transcript-motion";
 import { INITIAL_ACTIVITY, reduceTaskActivity, type TaskActivity } from "../../src/task-activity";
 import { usePromptEnhance } from "../../src/usePromptEnhance";
-import { glowPlacement, glowStateFor, glowVars } from "../../src/window-glow";
-import { StatusGlyph } from "../../src/StatusGlyph";
-import { StudioIcon } from "../../src/studio-icons";
-import { formatWorkspaceTitle } from "../../src/workspace-title";
 import {
   cancel,
   getState,
@@ -46,13 +39,7 @@ import {
   type ModelOption,
   type SidecarEvent,
 } from "../../src/agent";
-import {
-  attachmentBytes,
-  MAX_ATTACHMENT_BYTES,
-  toWire,
-  type PendingAttachment,
-} from "../../src/attachments";
-import { useAttachments } from "../../src/useAttachments";
+import type { PendingAttachment } from "../../src/attachments";
 import { CODER_NAME } from "../../src/brand";
 import type { DraftEnhancement } from "../../src/PromptEnhancement";
 import { chipName, toDevUrl, type PickedElement } from "../protocol";
@@ -67,6 +54,7 @@ interface FrameConfig {
 
 const bridge = createParentBridge();
 const UI_KEY = "gg-live-ui";
+const NOTE_KEY = "gg-live-port-note";
 const DRAFT_KEY = "gg-live-draft";
 
 const readJson = <T,>(storage: Storage, key: string, fallback: T): T => {
@@ -92,9 +80,10 @@ function LiveApp() {
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingStartTs, setThinkingStartTs] = useState<number | null>(null);
   const [thinkingAccumMs, setThinkingAccumMs] = useState(0);
-  const [, setLiveToolFeed] = useState<LiveToolEntry[]>([]);
+  const [liveToolFeed, setLiveToolFeed] = useState<LiveToolEntry[]>([]);
   const [contextTokens, setContextTokens] = useState(0);
   const [activity, setActivity] = useState<TaskActivity>(INITIAL_ACTIVITY);
+  const [toolsHidden, setToolsHidden] = useState(false);
   const stateRef = useRef(state);
   useLayoutEffect(() => {
     stateRef.current = state;
@@ -123,7 +112,6 @@ function LiveApp() {
     planTotalRef: useRef(0),
     planReviewPathRef: useRef<string | null>(null),
     pendingPlanTotalRef: useRef<number | null>(null),
-    pendingPlanDecisionRef: useRef<PlanDecision | null>(null),
     stickToBottomRef: useRef(true),
   };
   const { handleEvent } = useAgentEvents({
@@ -202,11 +190,9 @@ function LiveApp() {
   );
 
   // ── Open/minimised, remembered across page loads ──
-  // The page's memory (in the hash) wins: it survives where the frame's storage may not.
-  const [open, setOpen] = useState<boolean>(() => {
-    const fromPage = /^#open=([01])$/.exec(location.hash)?.[1];
-    return fromPage ? fromPage === "1" : readJson(sessionStorage, UI_KEY, { open: true }).open;
-  });
+  const [open, setOpen] = useState<boolean>(
+    () => readJson(sessionStorage, UI_KEY, { open: true }).open,
+  );
 
   // ── The page: its address, viewport and picked element ──
   const [pageUrl, setPageUrl] = useState("");
@@ -359,49 +345,33 @@ function LiveApp() {
     scheduleDraft: false,
   } as Parameters<typeof usePromptEnhance>[0]);
 
-  // Pasted files, plus the picked element shown as one more chip.
-  const pasted = useAttachments();
-  const PICK_CHIP_ID = -1;
   const attachments: PendingAttachment[] = picked
     ? [
         {
-          id: PICK_CHIP_ID,
+          id: 1,
           kind: "file",
           name: chipName(picked) + (pickMissing ? " · not on this page" : ""),
           mediaType: "text/html",
           data: "",
         },
-        ...pasted.attachments,
       ]
-    : pasted.attachments;
+    : [];
 
   const [sendError, setSendError] = useState<string | null>(null);
   const submit = () => {
     const text = input.trim();
-    const files = pasted.attachments;
-    if ((!text && files.length === 0) || !config || pasted.attachmentsLoading) return;
-    const wire = files.map(toWire);
-    const totalBytes = attachmentBytes(wire);
-    if (totalBytes > MAX_ATTACHMENT_BYTES) {
-      const mb = (bytes: number): number => Math.ceil(bytes / (1024 * 1024));
-      setSendError(
-        `Attachments are too big to send (${mb(totalBytes)} MB). The limit is ${mb(MAX_ATTACHMENT_BYTES)} MB per message.`,
-      );
-      return;
-    }
+    if (!text || !config) return;
     const element =
       picked && !pickMissing
         ? { selector: picked.selector, html: picked.html, tag: picked.tag, text: picked.text }
         : null;
     const url = toDevUrl(pageUrl || config.devUrl, config.devUrl, config.proxyOrigins);
     setSendError(null);
-    void sendPrompt(text, wire, { livePreview: { url, element } }).catch((err: unknown) => {
+    void sendPrompt(text, [], { livePreview: { url, element } }).catch((err: unknown) => {
       setSendError(typeof err === "string" ? err : String(err));
       setInput(text);
-      pasted.setAttachments((now) => [...files, ...now]);
     });
     setInput("");
-    pasted.clearAttachments();
     setEnhancement(null);
     setSendCount((n) => n + 1);
   };
@@ -416,7 +386,7 @@ function LiveApp() {
   };
   const requestCancel = () => {
     setCancelling(true);
-    void cancel("live_preview").catch(() => setCancelling(false));
+    void cancel().catch(() => setCancelling(false));
   };
   const onSelectModel = (modelId: string) => {
     void switchModel(modelId).then(() => {
@@ -452,34 +422,39 @@ function LiveApp() {
     return () => removeEventListener("keydown", onKey, true);
   }, [picking, picked, panel]);
 
-  // The app's ambient glow: idle, working, then done until the next run starts.
-  const [hasFinishedRun, setHasFinishedRun] = useState(false);
-  const wasRunning = useRef(false);
-  useEffect(() => {
-    if (running) {
-      wasRunning.current = true;
-      setHasFinishedRun(false);
-    } else if (wasRunning.current) {
-      wasRunning.current = false;
-      setHasFinishedRun(true);
-    }
-  }, [running]);
-  const glowStyle = useMemo(
-    () => glowVars(glowPlacement(state?.cwd ?? "live-preview")),
-    [state?.cwd],
-  );
-
   const contextPct =
     state?.contextWindow && contextTokens > 0
       ? Math.min(100, Math.round((contextTokens / state.contextWindow) * 100))
       : 0;
 
+  // Collapsed thread: only the latest exchange. Replies (every row between two of
+  // your messages) share one glass bubble; your messages are gg-app's own bubbles.
+  const [expanded, setExpanded] = useState(false);
+  let from = 0;
+  if (!expanded)
+    for (let i = items.length - 1; i >= 0; i--)
+      if (items[i].kind === "user") {
+        from = i;
+        break;
+      }
+  const shown = items.slice(from);
+  const earlier = items.slice(0, from).filter((it) => it.kind === "user").length;
+  const userCount = items.filter((it) => it.kind === "user").length;
+  const groups: Array<{ user: Item } | { rows: Item[] }> = [];
+  for (const it of shown) {
+    if (it.kind === "user") groups.push({ user: it });
+    else {
+      const last = groups[groups.length - 1];
+      if (last && "rows" in last) last.rows.push(it);
+      else groups.push({ rows: [it] });
+    }
+  }
   const threadRef = useRef<HTMLDivElement>(null);
   const scrollToBottom = useCallback(() => {
     const t = threadRef.current;
     if (t) t.scrollTop = t.scrollHeight;
   }, []);
-  useEffect(scrollToBottom, [items, scrollToBottom]);
+  useEffect(scrollToBottom, [items, expanded, scrollToBottom]);
   const chatView = useMemo(() => ({ visible: true }), []);
   const entrances = useMemo(() => createEntranceLifetime(0), []);
   const row = (it: Item) => (
@@ -493,34 +468,16 @@ function LiveApp() {
     />
   );
 
-  // Files dropped anywhere on the chat attach, as in the app; a stray drop must not open the file.
-  const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
-  const onDragOver = (e: DragEvent) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    pasted.setIsFileDragOver(true);
-  };
-  const onDragLeave = (e: DragEvent) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) pasted.setIsFileDragOver(false);
-  };
-  const onDrop = (e: DragEvent) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    pasted.setIsFileDragOver(false);
-    if (open && e.dataTransfer.files.length > 0) void pasted.addFiles(e.dataTransfer.files);
+  // The preview runs on its own port: say once what that means.
+  const [noteSeen, setNoteSeen] = useState(() => localStorage.getItem(NOTE_KEY) === "1");
+  const dismissNote = () => {
+    localStorage.setItem(NOTE_KEY, "1");
+    setNoteSeen(true);
   };
 
   const noop = () => {};
-  const folderName = state?.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? null;
-  const headStatus = running ? "run" : hasFinishedRun ? "ok" : "idle";
   return (
-    <div
-      className="lp-root"
-      ref={rootRef}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
-    >
+    <div className="lp-root" ref={rootRef}>
       {!open && (
         <button
           type="button"
@@ -539,37 +496,53 @@ function LiveApp() {
           <span>{running ? `${CODER_NAME} is working` : `Ask ${CODER_NAME}`}</span>
         </button>
       )}
-      <section
-        className="app studio lp-window"
-        aria-label={CODER_NAME}
-        hidden={!open}
-        data-glow={glowStateFor(running, hasFinishedRun)}
-        style={glowStyle}
-      >
-        {/* The app's title row: what's happening, the project's folder, then GG Coder. */}
-        <div className="lp-head">
-          <div className="head-title">
-            {headStatus !== "idle" && <StatusGlyph status={headStatus} label />}
-            {folderName && (
-              <span
-                className="sub trunc"
-                title={formatWorkspaceTitle(
-                  state?.cwd,
-                  state?.gitBranch,
-                  CODER_NAME,
-                  state?.gitDirtyFileCount ?? 0,
-                  state?.gitHubIssues ?? null,
-                  state?.gitHubPRs ?? null,
-                )}
+      <section className="dock" aria-label={CODER_NAME} hidden={!open}>
+        {!noteSeen && (
+          <p className="lp-note" role="note">
+            This preview has its own port, so sign-ins and saved data won't carry over.
+            <button type="button" className="key key-sm" onClick={dismissNote}>
+              Got it
+            </button>
+          </p>
+        )}
+        {sendError && (
+          <p className="lp-note" role="alert">
+            {sendError}
+          </p>
+        )}
+        {!toolsHidden && (
+          <div className="thread" ref={threadRef} aria-live="polite">
+            {userCount > 1 && (
+              <button
+                className="earlier"
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((x) => !x)}
               >
-                {folderName}
-              </span>
+                {expanded
+                  ? "Hide earlier messages"
+                  : `${earlier} earlier message${earlier === 1 ? "" : "s"}`}
+              </button>
             )}
-            <span className="trunc">{CODER_NAME}</span>
+            <PromptSendProvider value={sendFromReply}>
+              <LiveTextContext.Provider value={liveText}>
+                {groups.map((g) =>
+                  "user" in g ? (
+                    row(g.user)
+                  ) : (
+                    <div key={`r${g.rows[0].id}`} className="gg-bubble">
+                      {g.rows.map(row)}
+                    </div>
+                  ),
+                )}
+              </LiveTextContext.Provider>
+            </PromptSendProvider>
           </div>
+        )}
+        <div className="deck-holder">
           <button
             type="button"
-            className="ghost"
+            className="minimise"
             aria-label={`Minimise ${CODER_NAME} chat`}
             title="Minimise"
             onMouseDown={(e) => e.preventDefault()}
@@ -578,22 +551,8 @@ function LiveApp() {
               setOpen(false);
             }}
           >
-            <StudioIcon name="minus" />
+            <MinusIcon size={13} weight="bold" aria-hidden />
           </button>
-        </div>
-        {/* Always there, so the window keeps its size from the first message on. */}
-        <div className="thread" ref={threadRef} aria-live="polite">
-          {items.length === 0 && <p className="lp-empty">Pick an element, or just ask.</p>}
-          <PromptSendProvider value={sendFromReply}>
-            <LiveTextContext.Provider value={liveText}>{items.map(row)}</LiveTextContext.Provider>
-          </PromptSendProvider>
-        </div>
-        <div className="lp-dock">
-          {sendError && (
-            <p className="lp-note" role="alert">
-              {sendError}
-            </p>
-          )}
           <Deck
             state={state}
             hydrated={state !== null}
@@ -611,24 +570,23 @@ function LiveApp() {
                 isThinking={isThinking}
                 thinkingStartTs={thinkingStartTs}
                 thinkingAccumMs={thinkingAccumMs}
+                toolsHidden={toolsHidden}
+                hasToolFeed={liveToolFeed.length > 0 || items.length > 0}
+                onToggleTools={() => setToolsHidden((h) => !h)}
               />
             }
             composer={
               <Composer
                 workspaceMode="code"
                 composerRef={composerRef}
-                isFileDragOver={pasted.isFileDragOver}
+                isFileDragOver={false}
                 scheduleInvalid={false}
                 scheduleDraft={false}
                 running={running}
                 kenRunning={false}
                 autopilotReviewing={false}
                 cancelling={cancelling}
-                sendDisabled={
-                  (!input.trim() && pasted.attachments.length === 0) ||
-                  !config ||
-                  pasted.attachmentsLoading
-                }
+                sendDisabled={!input.trim() || !config}
                 input={input}
                 setInput={setInput}
                 caret={caret}
@@ -648,17 +606,13 @@ function LiveApp() {
                 setFileIndex={noop}
                 updateMention={noop}
                 attachments={attachments}
-                attachmentsLoading={pasted.attachmentsLoading}
-                removeAttachment={(id) => {
-                  if (id !== PICK_CHIP_ID) {
-                    pasted.removeAttachment(id);
-                    return;
-                  }
+                attachmentsLoading={false}
+                removeAttachment={() => {
                   setPicked(null);
                   bridge.post({ type: "gg-live:clear-pick" });
                   focusInput();
                 }}
-                addFiles={pasted.addFiles}
+                addFiles={async () => {}}
                 fileInputRef={fileInputRef}
                 mentionedPaths={[]}
                 removeMentionChip={noop}

@@ -1,4 +1,3 @@
-import { PixelIcon } from "./PixelIcon";
 interface Props {
   /** The reader has scrolled up, so the chat no longer follows new output. */
   away: boolean;
@@ -45,8 +44,6 @@ export function TranscriptJumpControls({
         onClick={onJumpToAsk}
         aria-hidden={!showAsk}
         tabIndex={showAsk ? 0 : -1}
-        aria-label="You have a new question"
-        title="Jump to the question"
       >
         {askAt === "below" ? <ArrowDown /> : <ArrowUp />}
         <span>You have a new question</span>
@@ -57,8 +54,6 @@ export function TranscriptJumpControls({
         onClick={onJumpToNew}
         aria-hidden={!showNew}
         tabIndex={showNew ? 0 : -1}
-        aria-label="You have new chats"
-        title="Jump to new chats"
       >
         <ArrowDown />
         <span>You have new chats</span>
@@ -79,9 +74,38 @@ export function TranscriptJumpControls({
 }
 
 function ArrowDown(): React.ReactElement {
-  return <PixelIcon name="down" />;
+  return (
+    <Arrow>
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <polyline points="19 12 12 19 5 12" />
+    </Arrow>
+  );
 }
 
 function ArrowUp(): React.ReactElement {
-  return <PixelIcon name="send" />;
+  return (
+    <Arrow>
+      <line x1="12" y1="19" x2="12" y2="5" />
+      <polyline points="5 12 12 5 19 12" />
+    </Arrow>
+  );
+}
+
+function Arrow({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ display: "block" }}
+    >
+      {children}
+    </svg>
+  );
 }

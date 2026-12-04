@@ -1,6 +1,6 @@
+import { theme } from "./theme";
 import { Modal } from "./Modal";
 import { ModalDismissButton } from "./modal-embed";
-import { FormActions, Pill, SetNote } from "./settings-ui";
 
 interface Props {
   title: string;
@@ -28,13 +28,15 @@ export function ConfirmModal({
 }: Props): React.ReactElement {
   return (
     <Modal title={title} onClose={onClose}>
-      <SetNote>{message}</SetNote>
-      <FormActions>
+      <div className="modal-hint" style={{ color: theme.textSecondary }}>
+        {message}
+      </div>
+      <div className="modal-actions">
         <ModalDismissButton onClick={onClose}>{cancelLabel}</ModalDismissButton>
-        <Pill primary disabled={busy} onClick={onConfirm}>
+        <button className="modal-btn primary" disabled={busy} onClick={onConfirm}>
           {busy ? "\u2026" : confirmLabel}
-        </Pill>
-      </FormActions>
+        </button>
+      </div>
     </Modal>
   );
 }

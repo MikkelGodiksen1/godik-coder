@@ -1,11 +1,11 @@
 import { GOALS_NAME } from "./brand";
 import { useState } from "react";
+import { theme } from "./theme";
 import { Modal } from "./Modal";
 import { ModalDismissButton } from "./modal-embed";
 import { updateGoal, type GoalContextItem } from "./agent";
 import { GoalContextPicker, type ContextPick } from "./GoalContextPicker";
 import { GoalInstructionsField } from "./GoalInstructionsField";
-import { FormActions, Pill, SetNote } from "./settings-ui";
 
 interface Props {
   /** The goal's current context and instructions, as the sidecar reports them. */
@@ -71,19 +71,27 @@ export function GoalSettingsModal({
           disabled={saving || busy}
           onError={setError}
         />
-        <SetNote>
+        <div className="modal-hint" style={{ color: theme.textDim }}>
           {busy
             ? "The goal is working. Pause it to change its settings."
             : `${GOALS_NAME} picks up the change on its next step.`}
-        </SetNote>
+        </div>
       </div>
-      {error && <SetNote tone="bad">{error}</SetNote>}
-      <FormActions>
+      {error && (
+        <div className="modal-error" role="alert" style={{ color: theme.error }}>
+          {error}
+        </div>
+      )}
+      <div className="modal-actions">
         <ModalDismissButton onClick={onClose}>Cancel</ModalDismissButton>
-        <Pill primary disabled={!changed || saving || busy} onClick={() => void save()}>
+        <button
+          className="modal-btn primary"
+          disabled={!changed || saving || busy}
+          onClick={() => void save()}
+        >
           {saving ? "Saving\u2026" : "Save"}
-        </Pill>
-      </FormActions>
+        </button>
+      </div>
     </Modal>
   );
 }

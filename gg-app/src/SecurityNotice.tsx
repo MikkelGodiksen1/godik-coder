@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { CritterLine } from "./CritterLine";
 import { pickCritter } from "./critter-sprites";
+import { theme } from "./theme";
 import { safetyRuleReason } from "./tool-format";
 
 /** The row's wording: what happened, in plain words, then what it was about. */
@@ -36,7 +37,8 @@ export function SecurityNotice({
   return (
     <CritterLine
       critter={critter}
-      tone="failed"
+      tone="stopped"
+      color={theme.warning}
       text={describeSecurityBlock(rule, target, count)}
     />
   );

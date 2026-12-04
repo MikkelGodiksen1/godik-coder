@@ -101,13 +101,6 @@ const KEN_REPLY: HistoryEntry = {
   text: "Send this:\n\n```prompt\nAdd a retry to the upload\n```",
 };
 
-// The transcript's "Sent to GC" rows, not the prompt block's own status line.
-const sentRowsNow = () => screen.queryAllByText("Sent to GC", { selector: ".user-ken-sent *" });
-/** The prompt block shows "Sent to GC" in place of its button, so it can't fire again. */
-async function blockSent(): Promise<void> {
-  await screen.findByText("Sent to GC", { selector: ".chat-card-state b" });
-}
-
 describe("Ken prompt block on resume", () => {
   it("shows Sent for a prompt sent after the Ken bubble (e.g. from the glasses)", async () => {
     await resume([
@@ -117,10 +110,11 @@ describe("Ken prompt block on resume", () => {
       { role: "user", kenSent: true, text: "Add a retry to the upload" },
       { role: "assistant", text: "Added the retry." },
     ]);
-    await blockSent();
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: /^sent$/i });
+    expect(button.disabled).toBe(true);
     expect(screen.queryByRole("button", { name: /send to gc/i })).toBeNull();
     // Rendered once, as the same "Sent to GC" row a click gives.
-    await waitFor(() => expect(sentRowsNow()).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByText("Sent to GC")).toHaveLength(1));
   });
 
   it("stays Send when the prompt was never sent", async () => {
@@ -165,16 +159,19 @@ describe("Ken prompt block live", () => {
     });
     emit("run_start", { text: "Add a retry to the upload", runState: "running", continued: false });
 
-    await blockSent();
-    expect(sentRowsNow()).toHaveLength(1);
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: /^sent$/i });
+    expect(button.disabled).toBe(true);
+    expect(screen.getAllByText("Sent to GC")).toHaveLength(1);
   });
 
   it("a click here gives exactly one row, even when the sidecar echoes it back", async () => {
     const { emit, sends } = await resume([ASKED, KEN_REPLY]);
     fireEvent.click(await screen.findByRole("button", { name: /send to gc/i }));
     // The click itself turns the block Sent and adds the row, before any echo.
-    await blockSent();
-    expect(sentRowsNow()).toHaveLength(1);
+    expect(
+      (await screen.findByRole<HTMLButtonElement>("button", { name: /^sent$/i })).disabled,
+    ).toBe(true);
+    expect(screen.getAllByText("Sent to GC")).toHaveLength(1);
     await waitFor(() => expect(sends).toHaveBeenCalledOnce());
     const payload = sends.mock.calls[0]?.[0] as { text: string; meta: Record<string, unknown> };
     expect(payload.text).toBe("Add a retry to the upload");
@@ -190,8 +187,10 @@ describe("Ken prompt block live", () => {
     });
     emit("run_start", { text: payload.text, runState: "running", continued: false });
 
-    await blockSent();
-    expect(sentRowsNow()).toHaveLength(1);
+    expect(
+      (await screen.findByRole<HTMLButtonElement>("button", { name: /^sent$/i })).disabled,
+    ).toBe(true);
+    expect(screen.getAllByText("Sent to GC")).toHaveLength(1);
   });
 
   it("shows a plain prompt from another client live, without marking Ken's block", async () => {
@@ -237,7 +236,7 @@ describe("Ken prompt block live, then reload", () => {
   const DONE: HistoryEntry = { role: "assistant", text: "Done." };
 
   const userRows = () => [...document.querySelectorAll(".transcript .user-msg")];
-  const sentRows = sentRowsNow;
+  const sentRows = () => screen.queryAllByText("Sent to GC");
   const queuedRows = () => document.querySelectorAll(".transcript .user-msg.queued");
 
   /** One finished run of the prompt, as the sidecar streams it. */
@@ -249,7 +248,9 @@ describe("Ken prompt block live, then reload", () => {
   }
 
   async function expectSentOnce(): Promise<void> {
-    await blockSent();
+    expect(
+      (await screen.findByRole<HTMLButtonElement>("button", { name: /^sent$/i })).disabled,
+    ).toBe(true);
     expect(screen.queryByRole("button", { name: /send to gc/i })).toBeNull();
     await waitFor(() => expect(sentRows()).toHaveLength(1));
     expect(queuedRows()).toHaveLength(0);

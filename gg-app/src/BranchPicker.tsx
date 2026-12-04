@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
 import { getGitBranches, switchGitBranch, type BranchPlacement, type GitBranches } from "./agent";
-import { Choice, Field } from "./settings-ui";
-import { RowsSkeleton } from "./Skeleton";
 
 /** "today", "3 days ago", "5 months ago": how long since a branch's last commit. */
 export function lastCommitLabel(seconds: number, now: number): string {
@@ -13,11 +11,6 @@ export function lastCommitLabel(seconds: number, now: number): string {
   const years = Math.floor(days / 365);
   return years <= 1 ? "a year ago" : `${years} years ago`;
 }
-
-const PLACEMENT_OPTIONS: readonly (readonly [BranchPlacement, string])[] = [
-  ["worktree", "In its own worktree, for this window only"],
-  ["here", "Here, switching the other windows too"],
-];
 
 /**
  * Pick, filter or create a branch. Picking one switches this checkout, unless
@@ -59,7 +52,7 @@ export function BranchPicker({
   }, [reload]);
 
   if (failed) return <p className="deck-note">Couldn&apos;t read this project&apos;s branches.</p>;
-  if (!data) return <RowsSkeleton lead={false} label="Reading branches…" />;
+  if (!data) return <p className="deck-note">Loading&hellip;</p>;
   const list = data.list;
   const now = data.at;
 
@@ -92,13 +85,13 @@ export function BranchPicker({
 
   return (
     <div className="branch-picker">
-      <Field
-        className="branch-filter"
-        wide
+      <input
+        className="modal-input branch-filter"
         type="text"
         value={query}
         placeholder="Filter or name a new branch"
         aria-label="Filter branches, or name a new one"
+        spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
         onChange={(event) => setQuery(event.target.value)}
@@ -112,22 +105,34 @@ export function BranchPicker({
       {locked ? (
         <p className="deck-note">{locked}</p>
       ) : list.sharedWith ? (
-        <div className="branch-placement">
-          <p className="deck-note">
+        <fieldset className="branch-placement">
+          <legend className="deck-note">
             {list.sharedWith} also use this folder. Open the branch you pick:
-          </p>
-          <Choice
-            label="Open the branch you pick"
-            value={placement}
-            options={PLACEMENT_OPTIONS}
-            onChange={setPlacement}
-          />
+          </legend>
+          <label className="modal-radio">
+            <input
+              type="radio"
+              name="branch-placement"
+              checked={placement === "worktree"}
+              onChange={() => setPlacement("worktree")}
+            />
+            <span>In its own worktree, for this window only</span>
+          </label>
+          <label className="modal-radio">
+            <input
+              type="radio"
+              name="branch-placement"
+              checked={placement === "here"}
+              onChange={() => setPlacement("here")}
+            />
+            <span>Here, switching the other windows too</span>
+          </label>
           {placement === "worktree" && list.setup && (
             <p className="deck-note branch-setup">
               A new worktree runs <code>{list.setup}</code> first.
             </p>
           )}
-        </div>
+        </fieldset>
       ) : null}
       {error && (
         <p className="deck-note" role="alert">

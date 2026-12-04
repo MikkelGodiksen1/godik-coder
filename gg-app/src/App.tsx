@@ -1,6 +1,5 @@
-import { stoppedText, type StopSource } from "./run-stopped";
-import { PixelIcon } from "./PixelIcon";
 import {
+  Activity,
   Suspense,
   lazy,
   useState,
@@ -42,7 +41,6 @@ import {
   addWorkspaceFolder,
   removeWorkspaceFolder,
   cancelQueued,
-  type AttachmentChip,
   type PromptMeta,
   type QueuedMessage,
   listHistory,
@@ -59,6 +57,7 @@ import {
   restoreTarget,
   acceptPlan as acceptPlanIPC,
   subscribe,
+  isSecondaryWindow,
   windowLabel,
   setWindowTitle,
   workspaceProductName,
@@ -73,25 +72,7 @@ import {
   type PromptSegment,
   type SidecarEvent,
   answerAskUser,
-  selectWorkspace,
-  isSupersededSelection,
-  getSettings,
-  importTranscript,
-  openProjectPath,
-  focusWindow,
-  openSessionWindow,
-  setProjectHidden,
-  listSessionPage,
-  reportWindowSession,
-  type SessionStatus,
-  type WindowSessionMode,
-  type PreviewStack,
-  openUrl,
-  type PrAnswer,
-  type PrRef,
 } from "./agent";
-import { changesReply, latestPrCards, prCardAnswers, prCardItem, shipReply } from "./pr-card";
-import { ShipButton, shippedToast } from "./GitShipModal";
 import {
   answerAskItem,
   askItemFor,
@@ -110,17 +91,34 @@ import { useTaskActivity } from "./useTaskActivity";
 import { useKenMentor } from "./useKenMentor";
 import { useAutopilot } from "./useAutopilot";
 import { useMentorOrders } from "./useMentorOrders";
-import { parseQueued, useAgentEvents } from "./useAgentEvents";
-import { collectFloorAgents, type CritterGroup } from "./floor-agents";
-import { AsciiLane } from "./AsciiLane";
+import { useAgentEvents, type RunEnd } from "./useAgentEvents";
+import { LiveToolPanel, type LiveToolEntry } from "./LiveToolPanel";
+import { CritterFloor, collectFloorAgents, type CritterGroup } from "./CritterFloor";
+import { COORDINATOR_KEY, goalViewFor } from "./goal-world-agents";
 import {
-  COORDINATOR_KEY,
   EMPTY_TALLY,
+  blockingAsk,
   coordinatorAtWork,
   floorPhase,
   tallyGoal,
   type GoalTally,
 } from "./goal-progress";
+import { latestKenLine } from "./goal-ken-talk";
+import { kenStatusOf, lastRunOf } from "./goal-ken-status";
+import {
+  FINISH_SETTLE_MS,
+  goalFinishOf,
+  goalIsQuiet,
+  openStretch,
+  recordRun,
+  type GoalFinish,
+  type GoalRun,
+} from "./goal-finish";
+// The farm (its art, map and simulation) loads on demand, so it adds nothing
+// to the app's start-up bundle; it is only needed once a goal has started.
+const GoalWorld = lazy(() =>
+  import("./GoalWorld").then((module) => ({ default: module.GoalWorld })),
+);
 import { ModelSelect, loadModelsInto } from "./ModelSelect";
 import {
   describeSchedule,
@@ -136,66 +134,40 @@ import { parseProjectHealth } from "./project-health";
 import { NotesModal } from "./NotesModal";
 import { FoldersPanel } from "./FoldersPanel";
 import { LivePreviewPanel } from "./LivePreviewPanel";
-import { livePreviewAvailable } from "./livePreviewAvailable";
-import { previewStart } from "./preview-start";
+import { livePreviewAvailable, START_DEV_SERVER_PROMPT } from "./livePreviewAvailable";
 import { useLivePreview } from "./useLivePreview";
 import { MemoryModal } from "./MemoryModal";
 import { GoalSettingsModal } from "./GoalSettingsModal";
 import { isHiddenScroller } from "./transcript-pin";
 import { emptyTranscriptStatus } from "./transcript-status";
-import { MOTION_STARTERS } from "./motion-starters";
+import { WakeScreen } from "./WakeScreen";
+import { MotionStarters } from "./MotionStarters";
 import { ConfirmModal } from "./ConfirmModal";
 import { InitGitModal } from "./InitGitModal";
 import type { PlanDecision } from "./PlanDecisionNotice";
-import { AsciiNotice, KenPowerBanner } from "./KenPowerBanner";
+import { KenPowerBanner } from "./KenPowerBanner";
 import { PlanReviewModal } from "./PlanReviewModal";
 import { McpElicitModal } from "./McpElicitModal";
 import { ProjectPicker } from "./ProjectPicker";
 import { type DraftEnhancement, followDraftEdit, rebaseSegments } from "./PromptEnhancement";
-import { chatWorkspacePath, motionWorkspacePath } from "./motion-workspace";
-// The New goal page loads on demand: it is only needed once someone opens Goals.
-const GoalSetup = lazy(() =>
-  import("./GoalSetup").then((module) => ({ default: module.GoalSetup })),
+import { ChatPicker } from "./ChatPicker";
+// The goal list and its New goal modal load on demand: they are only needed
+// once someone opens Goals.
+const GoalPicker = lazy(() =>
+  import("./GoalPicker").then((module) => ({ default: module.GoalPicker })),
 );
-import { CHAT_PHRASES, MOTION_PHRASES } from "./AsciiHero";
-import { HomeView, type HomeCard } from "./HomeView";
-import { HomeLead } from "./HomeLead";
-import { paradeOf } from "./CritterParade";
-import { planOutcomes } from "./plan-outcome";
-import { projectCritter } from "./critter-silhouette";
+import { BackButton } from "./BackButton";
+import { HomeScreen } from "./HomeScreen";
 import { SettingsModal } from "./SettingsModal";
-import { railStart, type EntryView } from "./app-entry-view";
-import { useShell } from "./useShell";
-import { AppShell } from "./AppShell";
-import { NEW_LABEL, type IconRailProps, type StartMode } from "./IconRail";
-import type { SessionSidebarProps } from "./SessionSidebar";
-import { StatusGlyph } from "./StatusGlyph";
-import {
-  pendingOpenLanded,
-  useModeList,
-  useSidebarProjects,
-  withPendingOpen,
-  withPendingOpenRows,
-  type PendingOpen,
-  type SidebarProject,
-  type SidebarSession,
-  type SidebarView,
-} from "./useWindowSessions";
-import { routeSessionClick, sessionView, sidebarViewFor } from "./sidebar-routing";
-import { useSetupReady } from "./useSetupReady";
-import { benchOpenMark, useBenchOpen } from "./bench-open";
-import { useTailFirst } from "./useTailFirst";
-
-/** How long a clicked row stays marked opening after its session opened, at most. */
-const PENDING_OPEN_GRACE_MS = 3000;
-import { useSubscriptionUsage } from "./TitleUsageMeter";
-import { fullResetLabel } from "./usage-display";
+import { initialEntryView, type EntryView } from "./app-entry-view";
 import { showsQueuedBubble, submitDisposition } from "./submit-disposition";
 import { Toaster } from "./Toaster";
+import { Confetti } from "./Confetti";
 import { ScorecardPanel } from "./Scorecard";
 import { useWindowFocused } from "./useWindowFocused";
+import { WorkspaceHeader } from "./WorkspaceHeader";
 import { formatWorkspaceTitle } from "./workspace-title";
-import { IMPLEMENT_PLAN_PROMPT, chatTitle, firstPromptTitle, firstUserPrompt } from "./chat-title";
+import { chatTitle, firstUserPrompt } from "./chat-title";
 import { useProgress } from "./useProgress";
 import { useTrophies } from "./useTrophies";
 import { TrophyUnlock } from "./TrophyUnlock";
@@ -203,7 +175,6 @@ import { SettingsScreen, type SettingsTabId } from "./SettingsScreen";
 import { PromptSendProvider, PromptSentProvider } from "./Markdown";
 import { sentPromptsAfterKen } from "./markdown-prompt";
 import { TranscriptSkeleton } from "./Skeleton";
-import { DeleteGoalModal, DeleteSessionModal, RenameSessionModal } from "./SessionDialogs";
 import { recoverPromptLabel } from "./prompt-labels";
 import { playSound } from "./sounds";
 import { countPlanSteps } from "./plan-steps";
@@ -218,53 +189,36 @@ import {
   type PendingAttachment,
 } from "./attachments";
 import { TranscriptRow } from "./TranscriptRow";
-import { useFinalReplies, useTimeMarkers } from "./TimeMarker";
-import { nextId, lastIssuedId, type Item, type LiveToolEntry } from "./transcript-item";
+import { nextId, lastIssuedId, type Item } from "./transcript-item";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 import { useTrayIntents } from "./useTrayIntents";
 import { useAttachments } from "./useAttachments";
 import { useDragOverlay, useWindowFileDrop } from "./useFileDrop";
-import {
-  DeckMenu,
-  LiveKey,
-  MapKey,
-  TitleBarActions,
-  type LiveKeyState,
-} from "./WorkspaceHeaderActions";
-import { FeatureMapPanel } from "./FeatureMapPanel";
-import { useFeatureMap } from "./useFeatureMap";
-import { FixesPanel } from "./FixesPanel";
-import { fixAllBadge } from "./fix-all";
-import { useFixAll } from "./useFixAll";
-import { AppPreview, type PickedOnPage } from "./AppPreview";
-import { useAppPreview } from "./useAppPreview";
-import { devUrlFor, pickedLabel } from "./preview-pages";
-import { setProjectPinned } from "./session-marks";
-import { draftKey, useSessionDrafts } from "./session-drafts";
-import { useSessionAttachments } from "./session-attachments";
+import { DeckMenu, TitleBarActions } from "./WorkspaceHeaderActions";
 import { dockStepped, nextDockHeight } from "./dock-height";
-import { captureAnchor, restoreAnchor } from "./scroll-anchor";
+import { finishEntrances } from "./finish-entrances";
 import { Deck, type DeckPanelId } from "./Deck";
 import type { RuleSuggestionAction } from "./RuleSuggestionCard";
 import { ProjectHealthPanel } from "./ProjectHealthBadge";
 import { useChecklist } from "./useChecklist";
 import { useProjectNotes } from "./useProjectNotes";
+import { useChromeToggles } from "./useChromeToggles";
 import { useTranscriptExport } from "./useTranscriptExport";
 import { useWindowOrder } from "./useWindowOrder";
+import { dropHiddenFocus } from "./hidden-focus";
 import { Composer, type ShellMenu } from "./Composer";
-import { SidebarUpdate } from "./SidebarUpdate";
+import { UpdateBanner } from "./UpdateBanner";
 import { usePromptHistory } from "./usePromptHistory";
 import { usePromptEnhance } from "./usePromptEnhance";
 import { useDictation } from "./useDictation";
 import { isMacPlatform } from "./platform";
 import { shellCommandFromInput, shellItemFromHistory, useShellRuns } from "./useShellRuns";
 import { filterShellSuggestions, shellEnterPicks } from "./shell-menu";
-import { markAppReady } from "./boot";
 import "./App.css";
 import { queueIdsForBubbles } from "./queued-bubble";
+import { withoutEngineOnlyRows } from "./history-rows";
 import "./Deck.css";
 import "./Trophies.css";
-import "./Studio.css";
 
 const DEFAULT_INPUT_PLACEHOLDER = `Type a message, / commands, @ files, ${MENTOR_HANDLE} for help`;
 const INPUT_PLACEHOLDERS = [
@@ -319,20 +273,6 @@ const SCHEDULE_COMMAND: SlashCommand = {
 };
 
 export type { Item, TranscriptImage } from "./transcript-item";
-
-/** A session's title for the sidebar and title row: its first prompt, one line. */
-function sessionTitleOf(prompt: string | null | undefined): string {
-  const text = prompt?.replace(/\s+/g, " ").trim() ?? "";
-  if (!text) return "New session";
-  const chars = Array.from(text);
-  return chars.length <= 60 ? text : `${chars.slice(0, 60).join("").trimEnd()}\u2026`;
-}
-
-/** " in <folder>" for a suggestion's wording, or nothing. */
-function folderNameOf(cwd: string | undefined): string {
-  const name = cwd?.split(/[\\/]/).filter(Boolean).pop();
-  return name ? ` in ${name}` : "";
-}
 
 function App(): React.ReactElement {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -391,11 +331,8 @@ function App(): React.ReactElement {
   const [, setRankCelebrateNonce] = useState<string | null>(null);
   const [xpChips, setXpChips] = useState<Array<{ id: string; label: string }>>([]);
   const lastProgressXpRef = useRef<number | null>(null);
-  // "LEVEL 12" over the chat when a level is reached.
-  const [levelNotice, setLevelNotice] = useState<{ key: string; label: string } | null>(null);
+  const [confettiNonce, setConfettiNonce] = useState<string | null>(null);
   const [input, setInput] = useState("");
-  // An element picked in the preview panel: a chip in the composer until the next send.
-  const [previewPick, setPreviewPick] = useState<PickedOnPage | null>(null);
   const [shellSuggestions, setShellSuggestions] = useState<ShellSuggestion[]>([]);
   const [shellIndex, setShellIndex] = useState(0);
   // The input the `!` picker was closed for (Esc or a pick); it reopens on edit.
@@ -453,8 +390,6 @@ function App(): React.ReactElement {
   // alongside the count because the sidecar is the source of truth for both.
   const [queuedMessages, updateQueuedMessages] = useState<QueuedMessage[]>([]);
   const [state, setState] = useState<AgentState | null>(null);
-  // The sidebar list to keep while a switched-to workspace loads (sidebarViewFor).
-  const [loadingView, setLoadingView] = useState<SidebarView | null>(null);
   // Transient "KEN IS ON"/"KEN IS OFF" takeover banner shown when Autopilot
   // is toggled. Null = not showing; the banner clears itself via `onDone`
   // once its slide-out animation finishes.
@@ -467,8 +402,6 @@ function App(): React.ReactElement {
   // "done" state, which PERSISTS until the next run starts — the window really
   // is finished until you ask for something else (see window-glow.ts).
   const [hasFinishedRun, setHasFinishedRun] = useState(false);
-  // That run was stopped (Esc, Stop): the sidebar marks it × rather than ✓.
-  const [lastRunStopped, setLastRunStopped] = useState(false);
 
   // Stable per window: seeded off the label, so a tiled grid never shows the
   // same glow twice, and a given window keeps its placement across reloads.
@@ -483,7 +416,6 @@ function App(): React.ReactElement {
     if (running) {
       wasRunning.current = true;
       setHasFinishedRun(false);
-      setLastRunStopped(false);
       return;
     }
     if (!wasRunning.current) return;
@@ -491,21 +423,18 @@ function App(): React.ReactElement {
     setHasFinishedRun(true);
   }, [running]);
   const cancelling = state?.runState === "cancelling";
-  const requestCancel = useCallback(
-    (source: StopSource) => {
-      if (cancelling) return;
-      void cancel(source).catch(() => {
-        // Native/sidecar transport failures may prevent the SSE cancel_failed
-        // frame; restore the owned-running affordance so retry remains possible.
-        setState((previous) =>
-          previous ? { ...previous, running: true, runState: "running" } : previous,
-        );
-        setRunning(true);
-        setStatus("cancellation failed; agent still running");
-      });
-    },
-    [cancelling],
-  );
+  const requestCancel = useCallback(() => {
+    if (cancelling) return;
+    void cancel().catch(() => {
+      // Native/sidecar transport failures may prevent the SSE cancel_failed
+      // frame; restore the owned-running affordance so retry remains possible.
+      setState((previous) =>
+        previous ? { ...previous, running: true, runState: "running" } : previous,
+      );
+      setRunning(true);
+      setStatus("cancellation failed; agent still running");
+    });
+  }, [cancelling]);
   const [status, setStatus] = useState("connecting to agent\u2026");
   const [liveToolFeed, updateLiveToolFeed] = useState<LiveToolEntry[]>([]);
   const setLiveToolFeed = useCallback(
@@ -543,24 +472,6 @@ function App(): React.ReactElement {
   // Approval-time count kept only as a compatibility fallback for an older
   // sidecar whose session_reset has no canonical live-file total.
   const pendingPlanTotalRef = useRef<number | null>(null);
-  // An Accept waiting on its session_reset, whose row then leads the fresh transcript.
-  const pendingPlanDecisionRef = useRef<PlanDecision | null>(null);
-  // Bumped each time this window switches conversation: work started before a
-  // switch must not touch the conversation now on screen.
-  const switchEpochRef = useRef(0);
-  // The decided plan, kept on screen while the crew's payoff and the dissolve play.
-  const [closingPlan, setClosingPlan] = useState<string | null>(null);
-  const closingPlanRef = useRef<string | null>(null);
-  useEffect(() => {
-    closingPlanRef.current = closingPlan;
-  });
-  // A new plan to review while the last one's payoff plays: show it fresh.
-  useEffect(() => {
-    if (planReview === null || closingPlanRef.current === null) return;
-    if (planReview === closingPlanRef.current) return;
-    setClosingPlan(null);
-    setPlanReviewAttempt((attempt) => attempt + 1);
-  }, [planReview]);
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingStartTs, setThinkingStartTs] = useState<number | null>(null);
   const [thinkingAccumMs, setThinkingAccumMs] = useState(0);
@@ -624,28 +535,10 @@ function App(): React.ReactElement {
   }, []);
   // The chat never leaves the screen for the checklist any more.
   const chatView = useMemo(() => ({ visible: true }), []);
-  // The window shell: which screen shows before a session is chosen, the
-  // reopened picker, the workspace mode, and the sidebar (useShell.ts).
-  const shell = useShell();
-  const {
-    needsProject,
-    setNeedsProject,
-    workspaceMode,
-    setWorkspaceMode,
-    entryView,
-    setEntryView,
-    settingsTab,
-    setSettingsTab,
-    showPicker,
-    setShowPicker,
-  } = shell;
-  // Each session keeps its own unsent message box text.
-  useSessionDrafts(needsProject ? null : draftKey(state, windowLabel), input, setInput);
-  useSessionAttachments(
-    needsProject ? null : draftKey(state, windowLabel),
-    attachments,
-    setAttachments,
-  );
+  // Every window chooses a code or chat workspace before connecting. Mode stays
+  // separate from picker visibility so restore and reopened pickers are explicit.
+  const [needsProject, setNeedsProject] = useState(true);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("code");
   const rawProjectHealth = state?.projectHealth;
   const projectHealth = useMemo(
     () => (workspaceMode === "code" ? parseProjectHealth(rawProjectHealth) : null),
@@ -653,6 +546,11 @@ function App(): React.ReactElement {
   );
   // False until the boot-time workspace-restore check resolves.
   const [restoreChecked, setRestoreChecked] = useState(false);
+  // Every window starts from the mode-neutral home screen before choosing Code or Chat.
+  const [entryView, setEntryView] = useState<EntryView>(initialEntryView(isSecondaryWindow));
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
+  // Re-open the matching session picker over an already-open workspace.
+  const [showPicker, setShowPicker] = useState(false);
   // Bumped on each workspace/session choice to force re-hydration.
   const [hydrateNonce, setHydrateNonce] = useState(0);
   const { activity, handleActivityEvent } = useTaskActivity(hydrateNonce);
@@ -660,6 +558,7 @@ function App(): React.ReactElement {
   const [confirmNewSession, setConfirmNewSession] = useState(false);
   /** The added folder being removed right now (Remove folder panel). */
   const [removingFolder, setRemovingFolder] = useState<string | null>(null);
+  const { toolsHidden, setToolsHiddenPersisted, toggleTools } = useChromeToggles(chatLayout);
   const [newSessionBusy, setNewSessionBusy] = useState(false);
   const { exporting, exportTranscript } = useTranscriptExport();
   const {
@@ -668,11 +567,7 @@ function App(): React.ReactElement {
     homeRefreshSignal,
     setHomeRefreshSignal,
     closeTraySettings,
-  } = useTrayIntents({
-    // Called only after mount, once these (below) exist.
-    onNewChat: () => openFresh("chat"),
-    onNewCode: () => showCodeHome(),
-  });
+  } = useTrayIntents({ needsProject, setWorkspaceMode, setEntryView, setShowPicker });
   // Initialize-git modal (shown via the top-right button when not yet a repo).
   const [showInitGit, setShowInitGit] = useState(false);
   // True once the initial hydrate (state + models + commands + history) has
@@ -686,8 +581,8 @@ function App(): React.ReactElement {
   // Infinity while hydrating: nothing animates until the history is settled.
   const [liveFromId, setLiveFromId] = useState(Number.POSITIVE_INFINITY);
   const entrances = useMemo(() => createEntranceLifetime(liveFromId), [liveFromId]);
-  // Children consume before playback; this parent effect settles the newest
-  // message too, in case its row's own effect never ran.
+  // Children consume before playback. This parent effect also settles messages
+  // received while Activity is hidden, when their own effects cannot run.
   useLayoutEffect(() => {
     const last = items[items.length - 1];
     if (last) entrances.settle(last.id);
@@ -729,13 +624,6 @@ function App(): React.ReactElement {
     jumpToNew,
     jumpToAsk,
   } = useTranscriptScroll({ items, scrollRef, chatLayout });
-  // A long reopened conversation paints its newest rows first.
-  const mountedItems = useTailFirst(visibleItems, transcriptEpoch, maybeScrollToBottom);
-  // Each plan row's decision, so its PLAN MODE banner can turn into the outcome.
-  const planOutcomeById = useMemo(() => planOutcomes(items), [items]);
-  const timeMarkerById = useTimeMarkers(items);
-  const finalReplyIds = useFinalReplies(items, running);
-  const prAnswerById = useMemo(() => prCardAnswers(items), [items]);
 
   // Prompts already sent after each Ken bubble ("Sent to GG Coder" turns, from
   // this window or restored from history), so his prompt blocks show "Sent"
@@ -787,15 +675,22 @@ function App(): React.ReactElement {
 
   useEffect(() => {
     if (!levelUp || !levelUpNonce) return;
-    toast(`Level ${levelUp.to}: ${levelUp.rankName}`, "success", 5200);
+    toast(`Rank up! → ${levelUp.rankName}`, "success", 5200);
     // Rank-up visuals show everywhere; the sound only plays in the earning window.
     if (levelUpOrigin) playSound("levelUp");
     setRankCelebrateNonce(levelUpNonce);
     const clearRank = window.setTimeout(() => setRankCelebrateNonce(null), 2400);
-    setLevelNotice({ key: levelUpNonce, label: `LEVEL ${levelUp.to}` });
+
+    const crossedTier = Math.floor((levelUp.from - 1) / 5) !== Math.floor((levelUp.to - 1) / 5);
+    let clearConfetti = 0;
+    if (crossedTier) {
+      setConfettiNonce(levelUpNonce);
+      clearConfetti = window.setTimeout(() => setConfettiNonce(null), 1900);
+    }
 
     return () => {
       window.clearTimeout(clearRank);
+      if (clearConfetti) window.clearTimeout(clearConfetti);
     };
   }, [levelUp, levelUpNonce, levelUpOrigin]);
 
@@ -832,7 +727,6 @@ function App(): React.ReactElement {
   // transcript unmounts whenever a picker/home view takes over the window, and a
   // mount-time effect would observe a stale (or null) node after it comes back.
   const transcriptRoRef = useRef<ResizeObserver | null>(null);
-  const transcriptAnchorOffRef = useRef<(() => void) | null>(null);
   const attachTranscript = useCallback(
     (el: HTMLDivElement | null) => {
       scrollRef.current = el;
@@ -842,30 +736,17 @@ function App(): React.ReactElement {
       }
       transcriptRoRef.current?.disconnect();
       transcriptRoRef.current = null;
-      transcriptAnchorOffRef.current?.();
-      transcriptAnchorOffRef.current = null;
       if (!el || typeof ResizeObserver === "undefined") return;
-      // Where the reader is, so a resize that reflows the text keeps it there
-      // (WebKit has no CSS scroll anchoring).
-      let anchor = captureAnchor(el);
-      const remember = (): void => {
-        anchor = captureAnchor(el);
-      };
-      el.addEventListener("scroll", remember, { passive: true });
       const ro = new ResizeObserver(() => {
-        if (!stickToBottomRef.current && restoreAnchor(el, anchor))
-          lastScrollTopRef.current = el.scrollTop;
         // Record the new size here too: a resize with no scroll event would
         // otherwise make the reader's next scroll read as layout.
         noteTranscriptViewport(el);
         if (chatLayout.resized()) maybeScrollToBottom();
-        remember();
       });
       ro.observe(el);
       transcriptRoRef.current = ro;
-      transcriptAnchorOffRef.current = () => el.removeEventListener("scroll", remember);
     },
-    [maybeScrollToBottom, chatLayout, lastScrollTopRef, noteTranscriptViewport, stickToBottomRef],
+    [maybeScrollToBottom, chatLayout, lastScrollTopRef, noteTranscriptViewport],
   );
 
   // The dock floats over the conversation's bottom edge, so the transcript
@@ -903,12 +784,7 @@ function App(): React.ReactElement {
         // A step nobody captured (a panel opening, a draft wrapping or being
         // deleted). The transcript has not heard yet, so its rows are still
         // where they were: capture them here and glide, instead of following.
-        // Mid-resize the box just follows: gliding rows on every frame of a
-        // drag made the whole chat jitter.
-        const glide =
-          dockStepped(current, next) &&
-          !chatLayout.capturing() &&
-          !document.documentElement.hasAttribute("data-resizing");
+        const glide = dockStepped(current, next) && !chatLayout.capturing();
         if (glide) chatLayout.capture();
         frame.style.setProperty("--dock-h", next);
         if (!glide) maybeScrollToBottom();
@@ -1216,6 +1092,15 @@ function App(): React.ReactElement {
     );
   }, []);
 
+  // Every run of a started goal, for its finish card (see goal-finish). The
+  // event hook reports each run as it ends; only a started goal's are kept.
+  const [goalRuns, setGoalRuns] = useState<readonly GoalRun[]>([]);
+  const goalRunTargetRef = useRef<string | null>(null);
+  const recordGoalRun = useCallback((run: RunEnd) => {
+    const goalId = goalRunTargetRef.current;
+    if (goalId) setGoalRuns((runs) => recordRun(runs, { ...run, goalId }));
+  }, []);
+
   // Build-session SSE handling + assistant-streaming helpers live in the
   // useAgentEvents hook (mirrors useKenMentor). It owns the event machine's
   // private refs + the streaming helpers; App keeps owning the build-session
@@ -1268,19 +1153,11 @@ function App(): React.ReactElement {
     planTotalRef,
     planReviewPathRef,
     pendingPlanTotalRef,
-    pendingPlanDecisionRef,
     stickToBottomRef,
     liveText,
     onGoalNeedsResume: resumeCutOffGoal,
-    onRunEnd: (run) => setLastRunStopped(run.outcome === "cancelled"),
+    onRunEnd: recordGoalRun,
   });
-
-  // The latest event handler, for hydrate: depending on it directly would
-  // re-run hydrate (and reload the session) every time the handler changes.
-  const handleEventRef = useRef(handleEvent);
-  useLayoutEffect(() => {
-    handleEventRef.current = handleEvent;
-  }, [handleEvent]);
 
   // Run the connect/ready flow against the current sidecar and hydrate state,
   // models, and commands. Re-invoked after a project switch respawns the
@@ -1296,6 +1173,20 @@ function App(): React.ReactElement {
     try {
       await waitForReady();
       readyRef.current = true;
+      const st = await getState().catch(() => null);
+      if (st) {
+        setState(st);
+        for (const message of takeNewBlockedSkillMessages(st.blockedSkills, localStorage)) {
+          toast(message, "warning", 8000);
+        }
+        for (const message of takeNewSecurityNotices(st.installedThreats, localStorage)) {
+          toast(message, "warning", 12000);
+        }
+        setRunning(st.running);
+        setStatus(st.runState === "cancelling" ? "cancelling..." : "ready");
+      } else {
+        setConnectError("Couldn't read this session from the agent.");
+      }
       // Retries: this is the only unprompted model load, and an empty list
       // disables the picker for the whole session (see loadModelsWithRetry).
       // Deliberately NOT awaited — nothing below needs the list, and blocking on
@@ -1311,37 +1202,13 @@ function App(): React.ReactElement {
       ).then((ok) => {
         if (!ok && hydrateGenerationRef.current === generation) setModelsFailed(true);
       });
-      // None of these depend on each other: fetched together, applied in one
-      // render. The transcript is fetched explicitly when resuming a session —
-      // the webview only sees live SSE events, so past messages aren't pushed.
-      const [st, cmds, projectTasks, history] = await Promise.all([
-        getState().catch(() => null),
-        listCommands(),
-        // Project task list for the Tasks modal + nav button.
-        listTasks(),
-        listHistory(),
-      ]);
-      if (st) {
-        setState(st);
-        for (const message of takeNewBlockedSkillMessages(st.blockedSkills, localStorage)) {
-          toast(message, "warning", 8000);
-        }
-        for (const message of takeNewSecurityNotices(st.installedThreats, localStorage)) {
-          toast(message, "warning", 12000);
-        }
-        setRunning(st.running);
-        setStatus(st.runState === "cancelling" ? "cancelling..." : "ready");
-        // The stream's `ready` frame usually lands before a switch clears this
-        // window's view, so this answer is applied the same way: run progress,
-        // plan steps, plan review, Ken, background processes.
-        if (hydrateGenerationRef.current === generation) {
-          handleEventRef.current({ type: "ready", data: { ...st, fromState: true } });
-        }
-      } else {
-        setConnectError("Couldn't read this session from the agent.");
-      }
+      const cmds = await listCommands();
       if (cmds.length > 0) setCommands(cmds);
-      setProjectTasks(projectTasks);
+      // Project task list for the Tasks modal + nav button.
+      setProjectTasks(await listTasks());
+      // Hydrate the transcript when resuming an existing session — the webview
+      // only sees live SSE events, so past messages must be fetched explicitly.
+      const history = await listHistory();
       const pendingShellRuns = Array.isArray(st?.pendingShellRuns) ? st.pendingShellRuns : [];
       void refreshShellTrust();
       if (history.length > 0) {
@@ -1363,7 +1230,7 @@ function App(): React.ReactElement {
         setTranscriptEpoch((epoch) => epoch + 1);
         setItems(
           collapseSecurityRows(
-            history.map((h): Item => {
+            withoutEngineOnlyRows(history).map((h): Item => {
               // Tool-produced images (screenshots, generate_image) — reconstructed
               // from persisted ImageContent blocks, downsampled by the sidecar.
               if (h.toolImages && h.toolImages.length > 0)
@@ -1432,13 +1299,10 @@ function App(): React.ReactElement {
                   ...(h.mentorOrder.body ? { body: h.mentorOrder.body } : {}),
                 };
               if (h.checkoutNotice) return { kind: "info", id: nextId(), text: h.checkoutNotice };
-              if (h.stopped)
-                return { kind: "info", id: nextId(), text: stoppedText(h.stopped.source) };
-              if (h.prCard) return prCardItem(h.prCard, nextId());
               // Ken "Send to GG Coder" prompts: restore the shimmer label, not the
               // full prompt body (matches live).
               if (h.kenSent && h.role === "user")
-                return { kind: "user", id: nextId(), text: h.text, at: h.at, kenSent: true };
+                return { kind: "user", id: nextId(), text: h.text, kenSent: true };
               // Persisted Ken (mentor) turns: his reply restores as a Ken bubble,
               // the `@Ken` question as a Ken-tinted user bubble (matches live).
               if (h.ken && h.role === "assistant")
@@ -1458,7 +1322,7 @@ function App(): React.ReactElement {
                   rule: h.autopilot.rule,
                   copySeed: h.autopilot.copySeed,
                 };
-              if (h.role !== "user") return { kind: h.role, id: nextId(), text: h.text, at: h.at };
+              if (h.role !== "user") return { kind: h.role, id: nextId(), text: h.text };
               // App-button prompts (e.g. "Initialize Git") were shown live as a
               // friendly shimmer label, not the expanded body. The label is
               // webview-only, so recover it from the restored prompt text. Slash
@@ -1471,7 +1335,6 @@ function App(): React.ReactElement {
                 kind: "user",
                 id: nextId(),
                 text: parsed ? parsed.text : h.text,
-                ...(h.at !== undefined ? { at: h.at } : {}),
                 command: h.command || label !== null,
                 ...(label !== null ? { label } : {}),
                 images: h.images && h.images.length > 0 ? h.images : undefined,
@@ -1482,34 +1345,16 @@ function App(): React.ReactElement {
                 ...(h.enhancements && h.enhancements.length > 0
                   ? { enhancements: h.enhancements }
                   : {}),
-                ...(h.prAnswer ? { prAnswer: h.prAnswer } : {}),
               };
             }),
           ),
         );
-        // The same PR opened again in a later run keeps only its newest card.
-        setItems(latestPrCards);
       }
       // History keeps a question's tool call but not its card: put back the
       // ones the agent is still waiting on.
       const openAsks = parseOpenAskPrompts(st?.openAskPrompts);
       if (openAsks.length > 0 && hydrateGenerationRef.current === generation) {
         setItems((prev) => withOpenAsks(prev, openAsks, (ask) => askItemFor(ask, nextId())));
-      }
-      // Messages still queued for the agent aren't in history yet: show them
-      // as queued bubbles again, as they were before the window switched away.
-      const queue = parseQueued(st?.queued);
-      if (queue && queue.messages.length > 0 && hydrateGenerationRef.current === generation) {
-        setItems((prev) => [
-          ...prev,
-          ...queue.messages.map((m): Item => ({
-            kind: "user",
-            id: nextId(),
-            text: m.text,
-            command: false,
-            queued: true,
-          })),
-        ]);
       }
       // A goal's coordinator speaks first: the sidecar starts its reply once,
       // the first time the new goal is opened, and streams it like any turn.
@@ -1590,12 +1435,6 @@ function App(): React.ReactElement {
     // connected window (needsProject stays false there).
     if (!needsProject) void hydrate();
   }, [needsProject, hydrate, hydrateNonce]);
-
-  // The launch splash lifts once the first real page is showing: Home, or the
-  // restored session (or its connect error) once hydrated.
-  useEffect(() => {
-    if (restoreChecked && (needsProject || hydrated)) markAppReady();
-  }, [restoreChecked, needsProject, hydrated]);
 
   // Open Tasks in the deck, refreshing the list from the sidecar first so it
   // reflects any tasks the agent just added.
@@ -2040,12 +1879,7 @@ function App(): React.ReactElement {
   function submitText(
     text: string,
     label?: string,
-    opts?: {
-      keepInput?: boolean;
-      scheduled?: boolean;
-      prAnswer?: PrAnswer;
-      onError?: (error: unknown) => void;
-    },
+    opts?: { keepInput?: boolean; scheduled?: boolean; onError?: (error: unknown) => void },
   ): boolean {
     const trimmed = text.trim();
     // Mid-run this QUEUES as steering, exactly like a typed message (see
@@ -2068,11 +1902,9 @@ function App(): React.ReactElement {
       kind: "user",
       id: nextId(),
       text: trimmed,
-      at: Date.now(),
       command: label !== undefined || isWorkflowCommand(trimmed),
       ...(label !== undefined ? { label } : {}),
       ...(queued ? { queued: true } : {}),
-      ...(opts?.prAnswer ? { prAnswer: opts.prAnswer } : {}),
     });
     if (!opts?.keepInput) {
       setInput("");
@@ -2081,16 +1913,7 @@ function App(): React.ReactElement {
     if (disposition !== "queue") endStreamingText();
     // `scheduled` tells the sidecar nobody is watching this run, so an
     // ask_user in it gets the short (autopilot) deadline.
-    const sent = sendPrompt(
-      trimmed,
-      [],
-      opts?.scheduled || opts?.prAnswer
-        ? {
-            ...(opts.scheduled ? { scheduled: true } : {}),
-            ...(opts.prAnswer ? { prAnswer: opts.prAnswer } : {}),
-          }
-        : undefined,
-    );
+    const sent = sendPrompt(trimmed, [], opts?.scheduled ? { scheduled: true } : undefined);
     if (opts?.onError) void sent.catch(opts.onError);
     else void sent;
     return true;
@@ -2140,14 +1963,6 @@ function App(): React.ReactElement {
   // the findings and ask with ask_user before fixing anything. Like a checklist
   // run it leaves the composer draft alone and returns to the chat.
   function reviewProjectHealth(prompt: string, label: string): boolean {
-    if (!submitText(prompt, label, { keepInput: true })) return false;
-    setDeckPanel(null);
-    return true;
-  }
-
-  // The ship key's "Ask GG to fix": a failed or blocked commit/push goes to
-  // the agent the same way, leaving the draft alone.
-  function askAgentFromGit(prompt: string, label: string): boolean {
     if (!submitText(prompt, label, { keepInput: true })) return false;
     setDeckPanel(null);
     return true;
@@ -2207,7 +2022,7 @@ function App(): React.ReactElement {
       stickToBottomRef.current = true;
       dismissOpenAsks();
       const bubbleId = nextId();
-      pushItem({ kind: "user", id: bubbleId, text: trimmed, at: Date.now(), kenSent: true });
+      pushItem({ kind: "user", id: bubbleId, text: trimmed, kenSent: true });
       endStreamingText();
       try {
         await sendPrompt(trimmed, [], { kenSent: true });
@@ -2289,27 +2104,6 @@ function App(): React.ReactElement {
     [setItems],
   );
 
-  // A PR card's buttons reply with fixed words and name the card in the
-  // prompt's meta, so the answer holds even if the user edits the words.
-  // Request changes arms the answer for the next composer send.
-  const pendingPrAnswerRef = useRef<PrAnswer | null>(null);
-  const shipPr = useCallback((pr: PrRef) => {
-    pendingPrAnswerRef.current = null;
-    submitTextRef.current(shipReply(pr), undefined, {
-      keepInput: true,
-      prAnswer: { url: pr.url, answer: "ship" },
-    });
-  }, []);
-  const requestPrChanges = useCallback((pr: PrRef) => {
-    pendingPrAnswerRef.current = { url: pr.url, answer: "changes" };
-    setInput(changesReply(pr));
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      el?.focus();
-      el?.setSelectionRange(el.value.length, el.value.length);
-    });
-  }, []);
-
   // "Something else" on a question: send the user to the composer they already
   // type in (seeded, when they got here by typing a character) instead of a
   // second input inside the transcript.
@@ -2322,14 +2116,18 @@ function App(): React.ReactElement {
     [],
   );
 
-  // ── Goal ──
+  // ── Goal world ──
+  // A started goal opens on its Workers view: the critters at work, edge to
+  // edge, in place of the chat, input and footer. The header's Chat | Workers
+  // switch flips between that and the full conversation (with its input).
+  const [goalChatFor, setGoalChatFor] = useState<string | null>(null);
   // Pause stops the current run and its workers (the same cancel as Stop) and
   // keeps the goal put, even across restarts; resume carries it on.
   const setGoalPaused = useCallback(
     (paused: boolean) => {
       const act = paused
         ? pauseGoal().then(() => {
-            if (running) requestCancel("goal_pause");
+            if (running) requestCancel();
           })
         : resumeGoal().then((resumed) => {
             // Nothing was cut short: the goal had simply finished.
@@ -2348,9 +2146,14 @@ function App(): React.ReactElement {
     },
     [running, requestCancel, state?.goal?.paused],
   );
-  // A started goal: the header counts its workers' tasks and offers pause.
-  const activeGoalId = state?.goal?.phase === "active" ? state.goal.id : null;
-  // When the current run began, for the activity bar's timer.
+  // The Workers view runs under the (see-through) header; it keeps the
+  // workshop clear of whatever height the header has.
+  const workspaceHeaderRef = useRef<HTMLDivElement>(null);
+  const { activeGoalId, view: goalView } = goalViewFor(state?.goal, goalChatFor);
+  const goalWorldOpen = goalView === "workers";
+  // When the current run began, for the activity bar's timer. Kept here, not
+  // in the bar: the bar lives in the chat, which the Workers view hides, and
+  // its own clock would restart from zero each time the chat came back.
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   // A question waiting in the transcript means the run is waiting on the user,
   // even when the window reopened after it was asked (the activity reducer
@@ -2377,9 +2180,135 @@ function App(): React.ReactElement {
   useEffect(() => {
     setRunStartedAt((prev) => (running ? (prev ?? Date.now()) : null));
   }, [running]);
+  // The chat stays mounted but hidden behind the Workers view, and a hidden
+  // scroller loses its offset. Remember where the reader was when it hid, and
+  // put them back on return: at the bottom if they were following, else at
+  // the same spot (it otherwise came back pushed up the page).
+  const chatScrollOnHideRef = useRef<{ pinned: boolean; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (goalWorldOpen) {
+      chatScrollOnHideRef.current = {
+        pinned: stickToBottomRef.current,
+        top: lastScrollTopRef.current,
+      };
+      dropHiddenFocus();
+      return;
+    }
+    const saved = chatScrollOnHideRef.current;
+    chatScrollOnHideRef.current = null;
+    // Shown again, not opened: every entrance inside lands at its end at once
+    // (see finish-entrances.ts), so the deck and its notices don't replay.
+    if (saved) finishEntrances([transcriptFrameRef.current, dockElRef.current]);
+    const el = scrollRef.current;
+    if (!saved || !el) return;
+    stickToBottomRef.current = saved.pinned;
+    if (saved.pinned) scrollToBottom();
+    else {
+      el.scrollTop = saved.top;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+  }, [goalWorldOpen, stickToBottomRef, lastScrollTopRef, scrollToBottom]);
+  // And for as long as the farm is up, not just as it opens: the composer can
+  // take focus while still visible (its autoFocus on a reload) and be hidden
+  // right after.
+  useEffect(() => {
+    if (!goalWorldOpen) return;
+    document.addEventListener("focusin", dropHiddenFocus);
+    return () => document.removeEventListener("focusin", dropHiddenFocus);
+  }, [goalWorldOpen]);
   const goalWorkers = useMemo(
     () => (activeGoalId ? collectFloorAgents(critterGroups) : []),
     [activeGoalId, critterGroups],
+  );
+  // GG Goals heads for the mailbox while a question waits on the user.
+  const goalWaitingOnUser = useMemo(
+    () =>
+      activeGoalId !== null &&
+      items.some((item) => item.kind === "ask" && !item.sent && !item.cancelled),
+    [activeGoalId, items],
+  );
+  // GG Goals blocked on a question: a sign over the Workers view until the
+  // user has gone to the chat while it was waiting (seen), then just the
+  // Chat tab's dot until it's answered.
+  const goalAsk = useMemo(() => (activeGoalId ? blockingAsk(items) : null), [activeGoalId, items]);
+  const [seenGoalAsks, setSeenGoalAsks] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!goalAsk || goalView !== "chat") return;
+    setSeenGoalAsks((seen) => (seen.has(goalAsk.id) ? seen : new Set([...seen, goalAsk.id])));
+  }, [goalAsk, goalView]);
+  const goalAskNotice = useMemo(
+    () =>
+      goalAsk && !seenGoalAsks.has(goalAsk.id)
+        ? { question: goalAsk.question, more: goalAsk.more }
+        : null,
+    [goalAsk, seenGoalAsks],
+  );
+  // Ken's newest spoken line (the `[ken:face]` line GG Goals ends a message
+  // with), for the Workers view's dialogue box. Finished messages only: the
+  // streaming one lives in the live-text store, not `items`.
+  const kenSaid = useMemo(
+    () => (activeGoalId ? latestKenLine(items, (id) => liveText.get(id) !== undefined) : null),
+    [activeGoalId, items, liveText],
+  );
+  // A stretch of goal work finished (nothing left going, and it stayed that
+  // way a moment): the Workers view's end-of-level card, with its score. It
+  // comes down when closed, when the user goes to the chat, or when work
+  // starts again. Only runs seen live count, so a reopened window shows none.
+  useEffect(() => {
+    goalRunTargetRef.current = activeGoalId;
+  }, [activeGoalId]);
+  const [goalClosedAt, setGoalClosedAt] = useState(0);
+  const [goalFinish, setGoalFinish] = useState<GoalFinish | null>(null);
+  const goalStretch = useMemo(
+    () => (activeGoalId ? openStretch(goalRuns, activeGoalId, goalClosedAt) : []),
+    [activeGoalId, goalRuns, goalClosedAt],
+  );
+  const goalQuiet =
+    goalStretch.length > 0 &&
+    goalIsQuiet({
+      paused: state?.goal?.paused === true,
+      running,
+      waitingOnUser: goalWaitingOnUser,
+      workers: goalWorkers,
+    });
+  const finishInputsRef = useRef({ groups: critterGroups, said: kenSaid });
+  useEffect(() => {
+    finishInputsRef.current = { groups: critterGroups, said: kenSaid };
+  }, [critterGroups, kenSaid]);
+  useEffect(() => {
+    if (!goalQuiet) return;
+    const timer = window.setTimeout(() => {
+      const { groups, said } = finishInputsRef.current;
+      const last = goalStretch[goalStretch.length - 1];
+      if (last) setGoalClosedAt(last.endedAt);
+      setGoalFinish(goalFinishOf(goalStretch, groups, said));
+    }, FINISH_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [goalQuiet, goalStretch]);
+  useEffect(() => {
+    if (goalFinish && (running || goalView === "chat")) setGoalFinish(null);
+  }, [goalFinish, running, goalView]);
+  const shownGoalFinish = goalFinish?.goalId === activeGoalId ? goalFinish : null;
+  // What Ken is doing right now, for the Workers view's status pill and the
+  // thought mark over his head (see goal-ken-status).
+  const goalPaused = state?.goal?.paused === true;
+  const goalLastRun = useMemo(
+    () => (activeGoalId ? lastRunOf(goalRuns, activeGoalId, items) : null),
+    [activeGoalId, goalRuns, items],
+  );
+  const kenStatus = useMemo(
+    () =>
+      activeGoalId
+        ? kenStatusOf({
+            running,
+            paused: goalPaused,
+            waitingOnUser: goalWaitingOnUser,
+            liveTools: liveToolFeed,
+            workers: goalWorkers,
+            lastRun: goalLastRun,
+          })
+        : null,
+    [activeGoalId, running, goalPaused, goalWaitingOnUser, liveToolFeed, goalWorkers, goalLastRun],
   );
   // The header's counts: workers working now, tasks done and failed so far
   // (see goal-progress). Counting starts afresh for each goal.
@@ -2635,19 +2564,6 @@ function App(): React.ReactElement {
     dismissOpenAsks();
     // A user send always re-pins to the bottom — they want to see their message.
     stickToBottomRef.current = true;
-    // A picked element rides as meta: the agent gets its context, the bubble a chip.
-    const pick = previewPick;
-    const pickMeta: PromptMeta | undefined = pick
-      ? {
-          livePreview: {
-            url: devUrlFor(pick.url, appPreview.status?.target),
-            element: pick.element,
-            inApp: true,
-          },
-        }
-      : undefined;
-    const withPick = (chips: AttachmentChip[] | undefined): AttachmentChip[] | undefined =>
-      pick ? [...(chips ?? []), { kind: "file", name: pickedLabel(pick.element) }] : chips;
     // Referenced files are appended to the prompt as a small block so the agent
     // knows which paths to read; they aren't shown in the user's bubble text.
     const prompt =
@@ -2666,21 +2582,6 @@ function App(): React.ReactElement {
       enhancement && enhancement.plain === input
         ? (rebaseSegments(enhancement.segments, input, trimmed) ?? undefined)
         : undefined;
-    // The send a PR card's Request changes armed, while that card is still here.
-    const armed = pendingPrAnswerRef.current;
-    pendingPrAnswerRef.current = null;
-    const prAnswer =
-      armed && items.some((it) => it.kind === "pr_card" && it.pr.url === armed.url)
-        ? armed
-        : undefined;
-    const meta: PromptMeta | undefined =
-      sentEnhancements || pickMeta || prAnswer
-        ? {
-            ...(sentEnhancements ? { enhancements: sentEnhancements } : {}),
-            ...pickMeta,
-            ...(prAnswer ? { prAnswer } : {}),
-          }
-        : undefined;
     // While a run is in flight, the message is QUEUED as steering (the sidecar
     // injects it mid-loop). Attachments queue too — they're persisted and ride
     // the same native-block path when the queue drains. Queued rows render
@@ -2692,23 +2593,24 @@ function App(): React.ReactElement {
         kind: "user",
         id: bubbleId,
         text: trimmed,
-        at: Date.now(),
         command: isWorkflowCommand(trimmed),
         images: queuedImgs.length > 0 ? queuedImgs : undefined,
-        attachments: withPick(attachmentChips(attachments)),
+        attachments: attachmentChips(attachments),
         files: mentionedPaths.length > 0 ? mentionedPaths : undefined,
         enhancements: sentEnhancements,
         queued: showsQueuedBubble("queue", supersedesQuestion) ? true : undefined,
-        ...(prAnswer ? { prAnswer } : {}),
       });
       setInput("");
       clearAttachments();
-      setPreviewPick(null);
       setSlashIndex(0);
       setMention(null);
       setMentionedPaths([]);
       setEnhancement(null);
-      void sendPrompt(prompt, queuedWire, meta).catch((e: unknown) => restoreFailedSend(failed, e));
+      void sendPrompt(
+        prompt,
+        queuedWire,
+        sentEnhancements ? { enhancements: sentEnhancements } : undefined,
+      ).catch((e: unknown) => restoreFailedSend(failed, e));
       return;
     }
     const wire = attachments.map(toWire);
@@ -2717,13 +2619,11 @@ function App(): React.ReactElement {
       kind: "user",
       id: bubbleId,
       text: trimmed,
-      at: Date.now(),
       command: isWorkflowCommand(trimmed),
       images: imgPreviews.length > 0 ? imgPreviews : undefined,
-      attachments: withPick(attachmentChips(attachments)),
+      attachments: attachmentChips(attachments),
       files: mentionedPaths.length > 0 ? mentionedPaths : undefined,
       enhancements: sentEnhancements,
-      ...(prAnswer ? { prAnswer } : {}),
     });
     // Warn the user when a video attachment is sent to a model without native
     // video analysis — the agent can still use ffmpeg to extract frames/audio,
@@ -2737,13 +2637,16 @@ function App(): React.ReactElement {
     }
     setInput("");
     clearAttachments();
-    setPreviewPick(null);
     setSlashIndex(0);
     setMention(null);
     setMentionedPaths([]);
     setEnhancement(null);
     endStreamingText();
-    void sendPrompt(prompt, wire, meta).catch((e: unknown) => restoreFailedSend(failed, e));
+    void sendPrompt(
+      prompt,
+      wire,
+      sentEnhancements ? { enhancements: sentEnhancements } : undefined,
+    ).catch((e: unknown) => restoreFailedSend(failed, e));
   }
 
   // ── Plan review actions (mirror the ggcoder CLI plan overlay) ──
@@ -2763,12 +2666,6 @@ function App(): React.ReactElement {
     });
   }
 
-  // A decision runs the moment it's clicked; the box stays up for its payoff.
-  function decidePlan(run: () => void): void {
-    setClosingPlan(planReview);
-    run();
-  }
-
   function reportPlanDecisionFailure(headline: string, error: unknown): void {
     pushItem({
       kind: "error",
@@ -2786,40 +2683,31 @@ function App(): React.ReactElement {
     // fresh session on the sidecar, whose session_reset broadcast nulls
     // planReview (and clears the transcript + counters) here.
     const reviewed = planReview;
-    const epoch = switchEpochRef.current;
     const nextPlanTotal = reviewed ? countPlanSteps(reviewed) : 0;
     // Stash a fallback for older sidecars. The current sidecar puts its canonical
     // live-file count directly on session_reset, which wins over this snapshot.
     pendingPlanTotalRef.current = nextPlanTotal;
-    pendingPlanDecisionRef.current = "accepted";
-    // Accept the plan, then "implement it now", in ONE call pinned to this
-    // session: the sidecar wipes the planning conversation into a FRESH session
-    // (so the build doesn't carry all the plan-mode research), bakes the
-    // approved plan into its system prompt, and the build starts. A separate
-    // prompt after the await reached whichever conversation was open by then.
+    // Accept the plan: the sidecar wipes the planning conversation into a FRESH
+    // session (so the build doesn't carry all the plan-mode research), bakes the
+    // approved plan into the new system prompt, and broadcasts authoritative
+    // progress before this request resolves. Do not re-seed from stale modal
+    // content after the await: the plan file may already have changed.
     try {
-      await acceptPlanIPC(planReviewPathRef.current, { text: IMPLEMENT_PLAN_PROMPT });
+      await acceptPlanIPC(planReviewPathRef.current);
     } catch (error) {
-      pendingPlanDecisionRef.current = null;
+      // Refused (a run still finishing) or failed: sending "implement it now"
+      // would run in the planning session without the approved plan. Say so
+      // and re-open the box so Accept can be retried.
       pendingPlanTotalRef.current = null;
-      // The window moved on: nothing of this conversation's to show here.
-      if (switchEpochRef.current !== epoch) return;
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("The plan was accepted")) {
-        // Accepted, but the build didn't start: the plan is gone, so no box.
-        setClosingPlan(null);
-        reportPlanDecisionFailure("The build didn't start", error);
-        return;
-      }
-      // Refused (a run still finishing) or failed: say so and re-open the box
-      // so Accept can be retried.
-      setClosingPlan(null);
       reportPlanDecisionFailure("The plan couldn't be accepted", error);
       setPlanReview(reviewed);
       setPlanReviewAttempt((attempt) => attempt + 1);
       return;
     }
-    if (switchEpochRef.current === epoch) setPlanReview(null);
+    runPlanPrompt(
+      "The plan has been approved. Implement it now, following each step in order.",
+      "accepted",
+    );
   }
 
   function sendPlanFeedback(feedback: string): void {
@@ -2880,7 +2768,6 @@ function App(): React.ReactElement {
     // A new project has no previous layout to carry into a transaction.
     updateLiveToolFeed([]);
     setState(null);
-    setLoadingView(sidebarView);
     setTasks([]);
     setContextTokens(0);
     // The done line + token tail belong to the run we're navigating away from;
@@ -2888,15 +2775,7 @@ function App(): React.ReactElement {
     // "Brewed up a response in 14s · 800 tokens".
     setTokens(0);
     setDoneStatus(null);
-    // How the last run here ended belongs to that session, not the next one.
-    setRunning(false);
-    wasRunning.current = false;
-    setHasFinishedRun(false);
-    setLastRunStopped(false);
     setPlanReview(null);
-    setClosingPlan(null);
-    pendingPlanDecisionRef.current = null;
-    switchEpochRef.current++;
     planTotalRef.current = 0;
     planDoneRef.current = new Set();
     setPlanTotal(0);
@@ -2912,771 +2791,12 @@ function App(): React.ReactElement {
     setHydrateNonce((n) => n + 1);
   }
 
-  // ── The Studio shell: sidebar, rail, and this window's live status ──
-  const setup = useSetupReady(homeRefreshSignal);
-  const [sideQuery, setSideQuery] = useState("");
-  const sidebarData = useSidebarProjects(homeRefreshSignal, sideQuery);
-  // Settings and a picker can open over a live workspace and close back to it.
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [pickerFor, setPickerFor] = useState<StartMode | null>(null);
-  const [pickerProject, setPickerProject] = useState<string | null>(null);
-  // Bumped on every rail/sidebar pick, so a picker always opens at its top
-  // list (it has no Back of its own).
-  const [pickerNonce, setPickerNonce] = useState(0);
-  // What the sidebar lists: the mode picked on the rail, else the open
-  // session's own mode; Code (projects) on Home and Settings.
-  const pickedMode: SidebarView | null = needsProject
-    ? entryView === "projects"
-      ? "code"
-      : entryView === "goals"
-        ? "goal"
-        : null
-    : showPicker
-      ? pickerFor
-      : null;
-  const sidebarView = sidebarViewFor({
-    picked: pickedMode,
-    needsProject,
-    loaded: state !== null,
-    loadingView,
-    goal: Boolean(state?.goal),
-    mode: workspaceMode === "chat" || workspaceMode === "motion" ? workspaceMode : "code",
-  });
-  const modeList = useModeList(sidebarView, sidebarData.windows, homeRefreshSignal);
-  // A sidebar session clicked open here and still loading.
-  const [pendingOpen, setPendingOpen] = useState<PendingOpen | null>(null);
-  // Settings puts its pages' list in the window's left column, in place of
-  // the rail and the sessions.
-  const [settingsNavSlot, setSettingsNavSlot] = useState<HTMLDivElement | null>(null);
-  const settingsSide = <div className="settings-side" ref={setSettingsNavSlot} />;
-  const usage = useSubscriptionUsage(state?.provider ?? "");
-  const selfBusy = running || kenRunning || autopilotReviewing;
-  // A question blocks the run on the user, so it's "ask" even mid-run; autopilot
-  // reviewing between rounds is still working, so its window doesn't read done.
-  const selfStatus: SessionStatus =
-    openQuestion || (!running && planReview !== null)
-      ? "ask"
-      : selfBusy
-        ? "run"
-        : currentErrorId !== null
-          ? "bad"
-          : hasFinishedRun
-            ? lastRunStopped
-              ? "stop"
-              : "ok"
-            : "idle";
-  const firstPrompt = firstPromptTitle(items);
-  const sessionTitle = state?.goal
-    ? state.goal.name
-    : workspaceMode === "chat"
-      ? (chatHeaderTitle ?? "New chat")
-      : // The conversation's own first prompt wins: the saved title can lag a
-        // new session.
-        sessionTitleOf(firstPrompt ?? state?.sessionTitle);
-  // The sidebar gets the whole title and truncates it to the row itself: the
-  // header's short forms (a chat's 10 characters) cut it off well before the
-  // row's end.
-  const reportTitle = state?.goal
-    ? state.goal.name
-    : (workspaceMode === "chat"
-        ? (state?.sessionTitle ?? firstUserPrompt(items))
-        : (firstPrompt ?? state?.sessionTitle)
-      )
-        ?.replace(/\s+/g, " ")
-        .trim() || sessionTitle;
-  const reportMode: WindowSessionMode = state?.goal ? "goal" : workspaceMode;
-  const sessionOpen = !needsProject && restoreChecked && hydrated;
-  useEffect(() => {
-    void reportWindowSession({
-      mode: reportMode,
-      cwd: sessionOpen ? (state?.cwd ?? null) : null,
-      // Without it the sidebar can't match this window to its listed session:
-      // it showed the session twice, and clicking the copy reopened it.
-      sessionPath: sessionOpen ? state?.sessionPath || null : null,
-      ggWorktreeOf: sessionOpen ? (state?.ggWorktreeOf ?? null) : null,
-      title: sessionOpen ? reportTitle : null,
-      status: sessionOpen ? selfStatus : "idle",
-      unverified: sessionOpen && selfStatus === "ok" && activity.phase === "unverified",
-      open: sessionOpen,
-    });
-  }, [
-    reportMode,
-    sessionOpen,
-    state?.cwd,
-    state?.sessionPath,
-    state?.ggWorktreeOf,
-    reportTitle,
-    selfStatus,
-    activity.phase,
-    hydrateNonce,
-    transcriptEpoch,
-  ]);
-
-  const settingsShown = needsProject ? entryView === "settings" : settingsOpen;
-
-  // The window's own preview panel: changes go through this session, there's no chat of its own.
-  const startDevServer = useCallback((stack: PreviewStack | null) => {
-    const start = previewStart(stack);
-    submitTextRef.current(start.prompt, start.request, { keepInput: true });
-  }, []);
-  const appPreview = useAppPreview({
-    enabled: canLivePreview,
-    cwd: state?.cwd ?? null,
-    running,
-    session: needsProject ? null : draftKey(state, windowLabel),
-    onStartDevServer: startDevServer,
-  });
-  // The Feature map shares the preview's slot: one panel at a time. Its actions run in this session.
-  const canFeatureMap = canLivePreview;
-  const sendFromMap = useCallback(
-    (prompt: string, label: string) => submitTextRef.current(prompt, label, { keepInput: true }),
-    [],
-  );
-  const featureMap = useFeatureMap({
-    enabled: canFeatureMap,
-    cwd: state?.cwd ?? null,
-    running,
-    onSend: sendFromMap,
-  });
-  // Fix all lives beside the session, so its badge outlasts the fresh session each step starts.
-  const fixAll = useFixAll({ enabled: canFeatureMap, cwd: state?.cwd ?? null });
-  const [fixesOpen, setFixesOpen] = useState(false);
-  const fixesBadge = canFeatureMap ? fixAllBadge(fixAll.state) : null;
-  const previewShown = canLivePreview && appPreview.open && !settingsOpen && !showPicker;
-  const mapShown =
-    canFeatureMap && featureMap.open && !previewShown && !settingsOpen && !showPicker;
-  const { setAsideOpen } = shell;
-  useEffect(() => setAsideOpen(previewShown || mapShown), [previewShown, mapShown, setAsideOpen]);
-  // The aside keeps the last panel it showed, so a closing map doesn't turn into the preview mid-slide.
-  const [lastAside, setLastAside] = useState<"map" | "preview">("preview");
-  const shownAside = mapShown ? "map" : previewShown ? "preview" : null;
-  if (shownAside && shownAside !== lastAside) setLastAside(shownAside);
-  const asideIsMap = (shownAside ?? lastAside) === "map";
-  const liveKeyState: LiveKeyState =
-    appPreview.phase === "starting"
-      ? "starting"
-      : appPreview.phase === "stopped"
-        ? "stopped"
-        : appPreview.status?.running
-          ? "live"
-          : appPreview.phase === "none"
-            ? "none"
-            : "off";
-  const {
-    setOpen: setPreviewOpen,
-    hide: hidePreview,
-    toggle: togglePreviewOpen,
-    open: previewOpen,
-  } = appPreview;
-  const { setOpen: setMapOpen } = featureMap;
-  const togglePreview = useCallback(() => {
-    if (!previewOpen) setMapOpen(false);
-    togglePreviewOpen();
-  }, [previewOpen, setMapOpen, togglePreviewOpen]);
-  const openMap = useCallback(() => {
-    setPreviewOpen(false);
-    setMapOpen(true);
-  }, [setPreviewOpen, setMapOpen]);
-  const closeMap = useCallback(() => {
-    setMapOpen(false);
-    requestAnimationFrame(() => document.getElementById("map-key")?.focus({ preventScroll: true }));
-  }, [setMapOpen]);
-  // The title row's slot for the preview's page tools (TitleBarActions).
-  const [previewToolsHost, setPreviewToolsHost] = useState<HTMLElement | null>(null);
-  const closePreview = useCallback(() => {
-    setPreviewOpen(false);
-    // The key moves from the panel's head back to the title row as it closes.
-    requestAnimationFrame(() =>
-      document.getElementById("live-key")?.focus({ preventScroll: true }),
-    );
-  }, [setPreviewOpen]);
-  // A picked element lands in the composer as a chip (the latest pick replaces it).
-  const pickIntoComposer = useCallback(
-    (picked: PickedOnPage) => {
-      setPreviewPick(picked);
-      // Over the chat, the panel steps back so the message box shows.
-      if (shell.asideOverlay) hidePreview();
-      requestAnimationFrame(() => focusComposer());
-    },
-    [shell.asideOverlay, hidePreview, focusComposer],
-  );
-  // The page Settings opened over, so leaving it goes back there.
-  const settingsReturnView = useRef<EntryView>("home");
-  const openSettings = (tab: SettingsTabId = "general"): void =>
-    showScreen(() => {
-      setSettingsTab(tab);
-      if (needsProject) {
-        if (entryView !== "settings") settingsReturnView.current = entryView;
-        setEntryView("settings");
-      } else setSettingsOpen(true);
-    });
-  const closeSettings = (): void =>
-    showScreen(() => {
-      if (needsProject) setEntryView(settingsReturnView.current);
-      else setSettingsOpen(false);
-      // Settings may have changed the folder or providers.
-      setHomeRefreshSignal((n) => n + 1);
-    });
-  const gateSetup = (): boolean => {
-    if (setup.ready) return true;
-    // Take the user to the missing prerequisite: the folder first, then a provider.
-    if (!setup.folderSet) {
-      toast("Set a workspace folder first.", "warning");
-      openSettings("general");
-    } else {
-      toast("Connect an AI provider first.", "warning");
-      openSettings("providers");
-    }
-    return false;
-  };
-  // A fresh chat or video in the mode's own folder, as New session does for a project.
-  const openFresh = (mode: "chat" | "motion"): void => {
-    // A window the tray just built hasn't checked setup yet; the folder check
-    // below still catches a missing workspace folder.
-    if (setup.checked && !gateSetup()) return;
-    const agent = mode === "chat" ? (state?.chatAgent ?? "general") : "general";
-    void getSettings()
-      .then((settings) => {
-        const root = settings?.projectsRoot.trim() ?? "";
-        if (!root) throw new Error("set a workspace folder in Settings first");
-        const cwd = mode === "motion" ? motionWorkspacePath(root) : chatWorkspacePath(root);
-        return selectWorkspace(mode, cwd, undefined, agent);
-      })
-      .then(() =>
-        showScreen(() => {
-          setWorkspaceMode(mode);
-          setShowPicker(false);
-          setPickerFor(null);
-          setSettingsOpen(false);
-          resetForChosenProject();
-        }),
-      )
-      .catch((e: unknown) => {
-        if (isSupersededSelection(e)) return;
-        toast(
-          `Couldn't start a new ${mode === "motion" ? "video" : "chat"}: ${e instanceof Error ? e.message : String(e)}`,
-          "error",
-        );
-      });
-  };
-  const startMode = (mode: StartMode, project: string | null = null): void => {
-    // A project's own list (sidebar "All sessions") always opens it.
-    if (project === null) {
-      const ownMode: StartMode = state?.goal ? "goal" : workspaceMode;
-      const start = railStart(mode, { ownMode, needsProject });
-      if (start === "return") {
-        showScreen(() => {
-          setShowPicker(false);
-          setPickerFor(null);
-          setSettingsOpen(false);
-        });
-      } else if (start === "fresh") {
-        if (mode === "chat" || mode === "motion") openFresh(mode);
-      } else if (start === "goal-setup") openGoalSetup();
-      else showCodeHome();
-      return;
-    }
-    if (!gateSetup()) return;
-    showScreen(() => {
-      setPickerProject(project);
-      setPickerNonce((n) => n + 1);
-      setSettingsOpen(false);
-      if (needsProject) {
-        setWorkspaceMode("code");
-        setEntryView("projects");
-      } else {
-        setPickerFor("code");
-        setShowPicker(true);
-      }
-    });
-  };
-  // Code's start page (hero, recent projects, Open a project), with the
-  // projects in the sidebar; over an open chat or goal it's an overlay.
-  const showCodeHome = (): void =>
-    showScreen(() => {
-      setSettingsOpen(false);
-      setPickerProject(null);
-      if (needsProject) {
-        setWorkspaceMode("code");
-        setEntryView("home");
-      } else {
-        setPickerFor("code");
-        setShowPicker(true);
-      }
-    });
-  // The New goal page, over an open session or in a fresh window.
-  const openGoalSetup = (): void => {
-    if (!gateSetup()) return;
-    showScreen(() => {
-      setPickerProject(null);
-      setPickerNonce((n) => n + 1);
-      setSettingsOpen(false);
-      if (needsProject) {
-        setWorkspaceMode("code");
-        setEntryView("goals");
-      } else {
-        setPickerFor("goal");
-        setShowPicker(true);
-      }
-    });
-  };
-  const goNewSession = (): void => {
-    if (needsProject) {
-      showScreen(() => setEntryView("home"));
-      return;
-    }
-    showScreen(() => {
-      setShowPicker(false);
-      setSettingsOpen(false);
-    });
-    if (selfBusy && state?.cwd) {
-      // A fresh session in the same folder; the running one keeps going in
-      // the background (switching detaches it), so nothing waits on it.
-      const cwd = state.cwd;
-      void selectWorkspace(workspaceMode, cwd, undefined, state.chatAgent ?? "general")
-        .then(onProjectChosen)
-        .catch((e: unknown) => {
-          if (isSupersededSelection(e)) return;
-          toast(
-            `Couldn't start a new session: ${e instanceof Error ? e.message : String(e)}`,
-            "error",
-          );
-        });
-      return;
-    }
-    if (items.length > 0) void startNewSession();
-  };
-  const openHere = async (session: SidebarSession, project: SidebarProject): Promise<void> => {
-    let sessionPath = session.path ?? undefined;
-    if (sessionPath && session.source && session.source !== "ggcoder") {
-      const imported = await importTranscript(sessionPath, project.path);
-      if (!imported.ok) throw new Error(imported.error);
-      sessionPath = imported.sessionPath;
-    }
-    const mode: WorkspaceMode =
-      session.mode === "chat" ? "chat" : session.mode === "motion" ? "motion" : "code";
-    await selectWorkspace(mode, project.path, sessionPath, session.chatAgent ?? "general");
-    benchOpenMark("ready");
-    showScreen(() => {
-      setWorkspaceMode(mode);
-      setShowPicker(false);
-      setSettingsOpen(false);
-      resetForChosenProject();
-      setLoadingView(sessionView(session));
-    });
-  };
-  // A project's + in the sidebar: a fresh session there right away, not its list.
-  const newSessionIn = (cwd: string): void => {
-    if (!gateSetup()) return;
-    const alreadyFresh =
-      !needsProject &&
-      workspaceMode === "code" &&
-      !state?.goal &&
-      state?.cwd === cwd &&
-      items.length === 0 &&
-      !selfBusy;
-    if (alreadyFresh) {
-      showScreen(() => {
-        setShowPicker(false);
-        setSettingsOpen(false);
-      });
-      return;
-    }
-    void selectWorkspace("code", cwd, undefined, "general")
-      .then(() =>
-        showScreen(() => {
-          setWorkspaceMode("code");
-          setShowPicker(false);
-          setSettingsOpen(false);
-          resetForChosenProject();
-        }),
-      )
-      .catch((e: unknown) => {
-        if (isSupersededSelection(e)) return;
-        toast(
-          `Couldn't start a new session: ${e instanceof Error ? e.message : String(e)}`,
-          "error",
-        );
-      });
-  };
-  // Code starts from a folder on disk: the folder picker, then a fresh session there.
-  const openProjectFolder = (): void => {
-    if (!gateSetup()) return;
-    void open({ directory: true, multiple: false, title: "Open a project" })
-      .then((picked) => {
-        if (typeof picked !== "string") return;
-        // Removed from the sidebar earlier? Opening it again brings it back.
-        void setProjectHidden(picked, false).catch(() => {});
-        newSessionIn(picked);
-      })
-      .catch((e: unknown) =>
-        toast(
-          `Couldn't open the folder picker: ${e instanceof Error ? e.message : String(e)}`,
-          "error",
-        ),
-      );
-  };
-  // "Pick up where you left off": the project's newest session, opened as a
-  // sidebar click would (its own window if it's open in one); none yet, a fresh one.
-  const resumeLatest = (project: SidebarProject): void => {
-    void listSessionPage(project.path, { limit: 1 })
-      .then(({ sessions: [latest] }) => {
-        if (!latest) {
-          newSessionIn(project.path);
-          return;
-        }
-        const listed = project.sessions.find((s) => s.path === latest.path);
-        onSidebarSession(
-          listed ?? {
-            key: latest.path,
-            title: latest.preview,
-            path: latest.path,
-            status: "ok",
-            windowLabel: null,
-            here: false,
-            mode: "code",
-            when: latest.lastActiveDisplay,
-            source: latest.source,
-            chatAgent: latest.chatAgent,
-          },
-          project,
-        );
-      })
-      .catch((e: unknown) =>
-        toast(
-          `Couldn't open ${project.name}: ${e instanceof Error ? e.message : String(e)}`,
-          "error",
-        ),
-      );
-  };
-  const onSidebarSession = (session: SidebarSession, project: SidebarProject): void => {
-    shell.closePeek();
-    const route = routeSessionClick(session, windowLabel);
-    const fail = (verb: string) => (e: unknown) => {
-      // Clicked another session before this one opened: that one wins, no error.
-      if (isSupersededSelection(e)) return;
-      toast(`Couldn't ${verb}: ${e instanceof Error ? e.message : String(e)}`, "error");
-    };
-    if (route.kind === "focus") {
-      void focusWindow(route.label).catch(fail("switch to that window"));
-    } else if (route.kind === "stay") {
-      showScreen(() => {
-        setShowPicker(false);
-        setSettingsOpen(false);
-      });
-    } else {
-      // The row lights up now, not when the agent has the session ready.
-      const pending: PendingOpen = { session, projectPath: project.path };
-      const settle = (): void => setPendingOpen((p) => (p === pending ? null : p));
-      setPendingOpen(pending);
-      void openHere(session, project).then(
-        // The window's own report normally takes over first (see below); a
-        // session that reopened under another file never matches it.
-        () => window.setTimeout(settle, PENDING_OPEN_GRACE_MS),
-        (e: unknown) => {
-          settle();
-          fail("open that session")(e);
-        },
-      );
-    }
-  };
-  useEffect(() => {
-    if (pendingOpen && pendingOpenLanded(sidebarData.projects, modeList.rows, pendingOpen))
-      setPendingOpen(null);
-  }, [pendingOpen, sidebarData.projects, modeList.rows]);
-  const sideProjects = useMemo(
-    () => withPendingOpen(sidebarData.projects, pendingOpen),
-    [sidebarData.projects, pendingOpen],
-  );
-  const sideModeList = useMemo(
-    () => ({ ...modeList, rows: withPendingOpenRows(modeList.rows, pendingOpen) }),
-    [modeList, pendingOpen],
-  );
-  useBenchOpen({
-    open: onSidebarSession,
-    projects: sideProjects,
-    modeRows: sideModeList.rows,
-    hydrated,
-  });
-  const railUsageWindow = usage.snapshot?.windows[0];
-  const railProps: IconRailProps = {
-    usage:
-      usage.snapshot && railUsageWindow
-        ? {
-            label: `${railUsageWindow.label} usage`,
-            percent: railUsageWindow.usedPercent,
-            title: `${railUsageWindow.label} usage · ${Math.round(railUsageWindow.usedPercent)}% used\n${usage.snapshot.displayName} · ${fullResetLabel(railUsageWindow.resetsAt, usage.now)}${usage.snapshot.stale ? " · last known" : ""}`,
-          }
-        : null,
-    current: needsProject && entryView === "home" ? "new" : settingsShown ? "settings" : pickedMode,
-    newLabel: NEW_LABEL[sidebarView],
-    onNewSession: () => {
-      shell.closePeek();
-      // The key starts one of the mode the sidebar shows, which can differ
-      // from the open session's (a chat open under Code's start page).
-      const own: SidebarView | null = needsProject ? null : state?.goal ? "goal" : workspaceMode;
-      if (sidebarView === "goal") openGoalSetup();
-      else if (sidebarView === own) goNewSession();
-      else if (sidebarView === "code") showCodeHome();
-      else openFresh(sidebarView);
-    },
-    onMode: (mode) => {
-      shell.closePeek();
-      startMode(mode);
-    },
-    onSettings: () => {
-      shell.closePeek();
-      if (settingsShown) closeSettings();
-      else openSettings();
-    },
-  };
-  const [sessionDialog, setSessionDialog] = useState<{
-    kind: "rename" | "delete" | "delete-goal";
-    /** The session file, or the goal's id. */
-    path: string;
-    title: string;
-    /** It's this window's own session or goal. */
-    here?: boolean;
-  } | null>(null);
-  // Leave this window with no session open, on Home or the goals list.
-  const leaveToEntry = (view: "home" | "goals"): void =>
-    showScreen(() => {
-      resetForChosenProject();
-      setShowPicker(false);
-      setSettingsOpen(false);
-      if (view === "goals") setWorkspaceMode("code");
-      setEntryView(view);
-      setNeedsProject(true);
-    });
-  // Deleting this window's own session: release its file, then go Home. The
-  // empty session that takes its place stays unlisted, so nothing replaces it.
-  const leaveSession = async (): Promise<void> => {
-    if (!state?.cwd) return;
-    await selectWorkspace(workspaceMode, state.cwd, undefined, state.chatAgent ?? "general");
-    leaveToEntry("home");
-  };
-  const leaveDeletedGoal = (): void => leaveToEntry("goals");
-  const sessionDialogEl =
-    sessionDialog === null ? null : sessionDialog.kind === "delete-goal" ? (
-      <DeleteGoalModal
-        id={sessionDialog.path}
-        name={sessionDialog.title}
-        onClose={() => setSessionDialog(null)}
-        onDone={() => {
-          if (sessionDialog.here) leaveDeletedGoal();
-          setHomeRefreshSignal((n) => n + 1);
-        }}
-      />
-    ) : sessionDialog.kind === "rename" ? (
-      <RenameSessionModal
-        path={sessionDialog.path}
-        title={sessionDialog.title}
-        onClose={() => setSessionDialog(null)}
-        onDone={() => setHomeRefreshSignal((n) => n + 1)}
-      />
-    ) : (
-      <DeleteSessionModal
-        path={sessionDialog.path}
-        title={sessionDialog.title}
-        onClose={() => setSessionDialog(null)}
-        onDone={() => setHomeRefreshSignal((n) => n + 1)}
-        beforeDelete={sessionDialog.here ? leaveSession : undefined}
-      />
-    );
-  const sidebarProps: SessionSidebarProps = {
-    view: sidebarView,
-    modeList: sideModeList,
-    projects: sideProjects,
-    loading: sidebarData.loading,
-    onSession: onSidebarSession,
-    onProject: (project) => {
-      shell.closePeek();
-      newSessionIn(project.path);
-    },
-    onAllSessions: (project) => {
-      shell.closePeek();
-      startMode("code", project.path);
-    },
-    onAddProject: () => {
-      shell.closePeek();
-      openProjectFolder();
-    },
-    onSessionNewWindow: (session, project) => {
-      void openSessionWindow({
-        mode: session.mode === "chat" ? "chat" : session.mode === "motion" ? "motion" : "code",
-        chatAgent: session.chatAgent,
-        cwd: project.path,
-        sessionPath: session.path,
-      }).catch((e: unknown) =>
-        toast(`Couldn't open a new window: ${e instanceof Error ? e.message : String(e)}`, "error"),
-      );
-    },
-    onRenameSession: (session) => {
-      if (session.path)
-        setSessionDialog({ kind: "rename", path: session.path, title: session.title });
-    },
-    onDeleteSession: (session) => {
-      const here = session.here;
-      if (session.goal)
-        setSessionDialog({ kind: "delete-goal", path: session.key, title: session.title, here });
-      else if (session.path)
-        setSessionDialog({ kind: "delete", path: session.path, title: session.title, here });
-    },
-    onRevealProject: (project) => void openProjectPath(project.path),
-    onHideProject: (project) => {
-      void setProjectHidden(project.path, true)
-        .then(() => {
-          setProjectPinned(project.path, false);
-          sidebarData.reload();
-          toast(
-            `Removed ${project.name} from the list. Its files are untouched; use Open existing to bring it back.`,
-          );
-        })
-        .catch((e: unknown) =>
-          toast(
-            `Couldn't hide ${project.name}: ${e instanceof Error ? e.message : String(e)}`,
-            "error",
-          ),
-        );
-    },
-    query: sideQuery,
-    onQuery: setSideQuery,
-    // Usage is a ring in the rail; the foot only shows an update that's out.
-    footer:
-      appUpdate.version && (appUpdate.phase === "available" || appUpdate.phase === "installing") ? (
-        <SidebarUpdate appUpdate={appUpdate} />
-      ) : undefined,
-  };
-  // Home: the parade is the projects' own critters; suggestions come from
-  // what the app already knows, and are hidden when there's nothing to say.
-  const homeWalkers = paradeOf(
-    sidebarData.projects.length > 0
-      ? sidebarData.projects.slice(0, 4).map((p) => projectCritter(p.path))
-      : ["fox", "owl", "crab", "bunny"],
-  );
-  const startCards: HomeCard[] = !setup.checked
-    ? []
-    : !setup.folderSet
-      ? [
-          {
-            id: "folder",
-            icon: "folder",
-            text: "Choose the folder where your projects live.",
-            onPick: () => openSettings("general"),
-          },
-        ]
-      : !setup.providerConnected
-        ? [
-            {
-              id: "provider",
-              icon: "key",
-              text: "Connect an AI provider to start working.",
-              onPick: () => openSettings("providers"),
-            },
-          ]
-        : sidebarData.projects.slice(0, 3).map((p): HomeCard => ({
-            id: p.path,
-            icon: "folder",
-            text: `Pick up where you left off in ${p.name}.`,
-            onPick: () => resumeLatest(p),
-          }));
-  const sessionCards: HomeCard[] = [];
-  if (workspaceMode === "code" && !state?.goal) {
-    const failing =
-      checklistLoad.kind === "ready"
-        ? checklistLoad.snapshot.items.filter((i) => i.status === "needs-work")
-        : [];
-    const first = failing[0];
-    if (first)
-      sessionCards.push({
-        id: "check",
-        icon: "shield",
-        text: `Fix the failing ${first.title} check${folderNameOf(state?.cwd)}.`,
-        onPick: () =>
-          fillComposer(`Fix the failing ${first.title} check${folderNameOf(state?.cwd)}.`),
-      });
-    const dirty = state?.gitDirtyFileCount ?? 0;
-    if (dirty > 0)
-      sessionCards.push({
-        id: "commit",
-        icon: "diff",
-        text: `Review and commit the ${dirty} changed file${dirty === 1 ? "" : "s"}.`,
-        onPick: () =>
-          commitCommand
-            ? void submitText(
-                `/${commitCommand}`,
-                hasCommit ? "Committing\u2026" : "Setting up commits\u2026",
-              )
-            : fillComposer(`Review and commit the ${dirty} changed files.`),
-      });
-    const issues = state?.gitHubIssues ?? 0;
-    if (issues > 0)
-      sessionCards.push({
-        id: "issues",
-        icon: "issue",
-        text: `Triage the ${issues} open GitHub issue${issues === 1 ? "" : "s"} by size.`,
-        onPick: () => fillComposer(`Triage the ${issues} open GitHub issues by size.`),
-      });
-  }
-
-  // Motion's starting points: each fills the start of a request to finish.
-  if (workspaceMode === "motion")
-    for (const starter of MOTION_STARTERS)
-      sessionCards.push({
-        id: starter.label,
-        icon: "play",
-        text: starter.label,
-        title: starter.hint,
-        onPick: () => fillComposer(starter.prompt),
-      });
-
-  const shellView = (
-    view: {
-      title: React.ReactNode;
-      trail?: React.ReactNode;
-      mainLabel: string;
-      bareHead?: boolean;
-      overlayHead?: boolean;
-      headSlot?: boolean;
-      side?: React.ReactNode;
-      aside?: React.ReactNode;
-      asideOpen?: boolean;
-      asideOverlay?: boolean;
-      asideWidth?: number | null;
-      onAsideWidth?: (width: number) => void;
-    },
-    children: React.ReactNode,
-  ): React.ReactElement => (
-    <AppShell
-      layout={view.side ? shell.widthLayout : shell.layout}
-      onToggleSidebar={shell.toggleSidebar}
-      onClosePeek={shell.closePeek}
-      rail={railProps}
-      sidebar={sidebarProps}
-      {...view}
-    >
-      {children}
-    </AppShell>
-  );
-
-  // A fresh window's Home, and Code's start page over an open chat or goal.
-  const codeHome = (
-    <HomeView walkers={homeWalkers} cards={startCards} lead={<HomeLead appUpdate={appUpdate} />}>
-      <button type="button" className="start-deck" onClick={openProjectFolder}>
-        <span className="ph">Open a project to start a session</span>
-        <span className="send" aria-hidden="true">
-          <PixelIcon name="send" />
-        </span>
-      </button>
-    </HomeView>
-  );
-
   // Show explicit recovery feedback while Rust resolves this window's durable
   // target. This branch used to paint only the dark background, which looked
   // indistinguishable from a dead/black webview during a slow recovery.
   if (needsProject && !restoreChecked) {
     return (
-      <div className="app app-restoring">
+      <div className="app app-restoring" style={{ background: theme.background }}>
         <div className="app-restoring-status" role="status" aria-live="polite">
           <span className="app-restoring-dot" aria-hidden="true" />
           Restoring workspace…
@@ -3688,48 +2808,81 @@ function App(): React.ReactElement {
   if (needsProject) {
     return (
       <>
-        <div className={`app${windowFocused ? " window-focused" : ""}`}>
-          {shellView(
-            entryView === "home"
-              ? { title: <span>New session</span>, mainLabel: "New session" }
-              : entryView === "settings"
-                ? { title: null, mainLabel: "Settings", bareHead: true, side: settingsSide }
-                : {
-                    title: null,
-                    mainLabel: entryView === "goals" ? "New goal" : "Choose a session",
-                    overlayHead: true,
-                    headSlot: true,
-                  },
-            entryView === "home" ? (
-              codeHome
-            ) : entryView === "settings" ? (
-              <SettingsScreen
-                initialTab={settingsTab}
-                navSlot={shell.widthLayout === "open" ? settingsNavSlot : null}
-                onClose={closeSettings}
+        <div
+          className={`app${windowFocused ? " window-focused" : ""}`}
+          style={{ background: theme.background }}
+        >
+          {entryView === "home" ? (
+            <HomeScreen
+              onProjects={() =>
+                showScreen(() => {
+                  setWorkspaceMode("code");
+                  setEntryView("projects");
+                })
+              }
+              onGoals={() =>
+                showScreen(() => {
+                  setWorkspaceMode("code");
+                  setEntryView("goals");
+                })
+              }
+              onChat={() =>
+                showScreen(() => {
+                  setWorkspaceMode("chat");
+                  setEntryView("chats");
+                })
+              }
+              onMotion={() =>
+                showScreen(() => {
+                  setWorkspaceMode("motion");
+                  setEntryView("motion");
+                })
+              }
+              onSettings={(tab) =>
+                showScreen(() => {
+                  setSettingsTab(tab ?? "general");
+                  setEntryView("settings");
+                })
+              }
+              refreshSignal={homeRefreshSignal}
+            />
+          ) : entryView === "settings" ? (
+            <SettingsScreen
+              initialTab={settingsTab}
+              onClose={() =>
+                showScreen(() => {
+                  setEntryView("home");
+                  // Settings may have changed the folder or providers.
+                  setHomeRefreshSignal((n) => n + 1);
+                })
+              }
+            />
+          ) : entryView === "goals" ? (
+            <Suspense fallback={null}>
+              <GoalPicker
+                onChosen={onProjectChosen}
+                onClose={() => showScreen(() => setEntryView("home"))}
               />
-            ) : entryView === "goals" ? (
-              <Suspense fallback={null}>
-                <GoalSetup
-                  onChosen={() => {
-                    // The sidebar's goal list reloads to show the new goal.
-                    setHomeRefreshSignal((n) => n + 1);
-                    onProjectChosen();
-                  }}
-                />
-              </Suspense>
-            ) : (
-              pickerProject && (
-                <ProjectPicker
-                  key={`${pickerProject}:${pickerNonce}`}
-                  projectPath={pickerProject}
-                  onChosen={onProjectChosen}
-                />
-              )
-            ),
+            </Suspense>
+          ) : entryView === "chats" ? (
+            <ChatPicker
+              onChosen={onProjectChosen}
+              onClose={() => showScreen(() => setEntryView("home"))}
+            />
+          ) : entryView === "motion" ? (
+            <ChatPicker
+              mode="motion"
+              onChosen={onProjectChosen}
+              onClose={() => showScreen(() => setEntryView("home"))}
+            />
+          ) : (
+            <ProjectPicker
+              onChosen={onProjectChosen}
+              // Every window can return to the mode-neutral home screen.
+              onClose={() => showScreen(() => setEntryView("home"))}
+            />
           )}
           {showTraySettings && <SettingsModal onClose={closeTraySettings} />}
-          {sessionDialogEl}
           <Toaster />
         </div>
       </>
@@ -3738,77 +2891,41 @@ function App(): React.ReactElement {
 
   // Picker reopened over an already-open workspace. Back from the picker returns
   // to the home screen; choosing a session resets and re-hydrates this window.
-  // Settings opened over a live workspace: closing it goes back to the session.
-  if (settingsOpen) {
-    return (
-      <>
-        <div className={`app${windowFocused ? " window-focused" : ""}`}>
-          {shellView(
-            { title: null, mainLabel: "Settings", bareHead: true, side: settingsSide },
-            <SettingsScreen
-              initialTab={settingsTab}
-              navSlot={shell.widthLayout === "open" ? settingsNavSlot : null}
-              onClose={closeSettings}
-            />,
-          )}
-          {showTraySettings && <SettingsModal onClose={closeTraySettings} />}
-          {sessionDialogEl}
-          <Toaster />
-        </div>
-      </>
-    );
-  }
-
-  // The project list or New goal page over an already-open workspace (Back,
-  // or a rail mode). Choosing a session or creating a goal resets and
-  // re-hydrates this window; closing it goes back to the session.
   if (showPicker) {
-    // Chat and Motion open fresh instead of listing, so only these two show here.
-    const picking: "code" | "goal" = pickerFor === "goal" ? "goal" : "code";
-    // The open session keeps its mode until another is actually chosen here.
     const pickerProps = {
       onChosen: () =>
         showScreen(() => {
-          setWorkspaceMode("code");
           setShowPicker(false);
-          setPickerFor(null);
           resetForChosenProject();
+        }),
+      onClose: () =>
+        showScreen(() => {
+          setShowPicker(false);
+          setNeedsProject(true);
+          setEntryView("home" as const);
         }),
     };
     return (
       <>
-        <div className={`app${windowFocused ? " window-focused" : ""}`}>
-          {shellView(
-            picking === "code" && !pickerProject
-              ? { title: <span>New session</span>, mainLabel: "New session" }
-              : {
-                  title: null,
-                  mainLabel: picking === "goal" ? "New goal" : "Choose a session",
-                  overlayHead: true,
-                  headSlot: true,
-                },
-            picking === "goal" ? (
-              <Suspense fallback={null}>
-                <GoalSetup
-                  onChosen={() => {
-                    // The sidebar's goal list reloads to show the new goal.
-                    setHomeRefreshSignal((n) => n + 1);
-                    pickerProps.onChosen();
-                  }}
-                />
-              </Suspense>
-            ) : pickerProject ? (
-              <ProjectPicker
-                key={`${pickerProject}:${pickerNonce}`}
-                projectPath={pickerProject}
-                {...pickerProps}
-              />
-            ) : (
-              codeHome
-            ),
+        <div
+          className={`app${windowFocused ? " window-focused" : ""}`}
+          style={{ background: theme.background }}
+        >
+          {workspaceMode === "chat" ? (
+            <ChatPicker initialAgent={state?.chatAgent ?? "general"} {...pickerProps} />
+          ) : workspaceMode === "motion" ? (
+            <ChatPicker mode="motion" {...pickerProps} />
+          ) : state?.goal ? (
+            <Suspense fallback={null}>
+              <GoalPicker {...pickerProps} />
+            </Suspense>
+          ) : (
+            <ProjectPicker
+              initialProjectPath={state?.worktreeOf ?? state?.cwd ?? null}
+              {...pickerProps}
+            />
           )}
           {showTraySettings && <SettingsModal onClose={closeTraySettings} />}
-          {sessionDialogEl}
           {/* Tray Settings can toast a save failure over the picker. */}
           <Toaster />
         </div>
@@ -3816,60 +2933,14 @@ function App(): React.ReactElement {
     );
   }
 
-  // The title row: this window's status glyph, the session, and where it lives.
-  const folderName = state?.cwd?.split(/[\\/]/).filter(Boolean).pop() ?? null;
-  const titleSub =
+  const backLabel =
     workspaceMode === "chat"
-      ? state?.chatAgent === "therapist"
-        ? "Therapist"
-        : state?.chatAgent === "research"
-          ? "Research"
-          : "General"
+      ? "Back to chats"
       : workspaceMode === "motion"
-        ? "Motion"
-        : state?.goal
-          ? "Goal"
-          : folderName;
-  const workspaceTitle = (
-    <>
-      {/* Idle says nothing worth a mark; working, needs you, failed and done do. */}
-      {selfStatus !== "idle" && <StatusGlyph status={selfStatus} label />}
-      {/* Where it lives first, then the session. */}
-      {titleSub &&
-        (workspaceMode === "code" && !state?.goal && state?.cwd ? (
-          <button
-            type="button"
-            className="sub trunc head-link"
-            title={formatWorkspaceTitle(
-              state.cwd,
-              state.gitBranch,
-              workspaceProductName(workspaceMode, false),
-              state.gitDirtyFileCount ?? 0,
-              state.gitHubIssues ?? null,
-              state.gitHubPRs ?? null,
-              state.additionalRoots ?? [],
-            )}
-            aria-label={`${titleSub}. Open the folder`}
-            onClick={() => state?.cwd && void openProjectPath(state.cwd)}
-          >
-            {titleSub}
-          </button>
-        ) : (
-          <span className="sub trunc">{titleSub}</span>
-        ))}
-      <span className="trunc">{sessionTitle}</span>
-    </>
-  );
-
-  // Only code windows show the back key: chats, videos and goals are listed in the sidebar.
-  const backLabel = "Back to this project's sessions";
+        ? "Back to motion sessions"
+        : "Back to this project's sessions";
   const goBack = (): void => {
-    const back = (): void => {
-      // This project's sessions, by name: a picker opened without one is the
-      // project list.
-      setPickerProject(state?.worktreeOf ?? state?.cwd ?? null);
-      setShowPicker(true);
-    };
+    const back = (): void => setShowPicker(true);
     showScreen(back);
   };
   const closeDeckThen =
@@ -3882,667 +2953,589 @@ function App(): React.ReactElement {
   return (
     <>
       <div
-        className={`app${isFileDragOver ? " app-file-dragover" : ""}${windowFocused ? " window-focused" : ""}`}
+        className={`app${isFileDragOver ? " app-file-dragover" : ""}${windowFocused ? " window-focused" : ""}${goalWorldOpen ? " goal-world-open" : ""}`}
         data-glow={glowState}
-        style={glowStyle}
+        style={{ background: theme.background, ...glowStyle }}
         onDragEnter={handleWindowDragEnter}
         onDragOver={handleWindowDragOver}
         onDragLeave={handleWindowDragLeave}
         onDrop={handleWindowDrop}
       >
-        {shellView(
-          {
-            title: workspaceTitle,
-            trail: (
-              <TitleBarActions
-                workspaceMode={workspaceMode}
-                isGoal={Boolean(state?.goal)}
-                goalTally={goalTally}
-                goalState={
-                  state?.goal?.paused
-                    ? "paused"
-                    : running || (goalTally?.working ?? 0) > 0
-                      ? "running"
-                      : "stopped"
-                }
-                onGoalPauseChange={state?.goal?.phase === "active" ? setGoalPaused : undefined}
-                xpChips={xpChips}
+        {confettiNonce && <Confetti key={confettiNonce} />}
+
+        <WorkspaceHeader
+          ref={workspaceHeaderRef}
+          workspaceMode={workspaceMode}
+          cwd={state?.cwd}
+          goalName={state?.goal?.name ?? null}
+          title={chatHeaderTitle}
+          gitBranch={state?.gitBranch}
+          gitDirtyFileCount={state?.gitDirtyFileCount}
+          gitHubIssues={state?.gitHubIssues}
+          gitHubPRs={state?.gitHubPRs}
+          additionalRoots={state?.additionalRoots}
+          subtitle={
+            workspaceMode === "chat"
+              ? state?.chatAgent === "therapist"
+                ? "Therapist"
+                : state?.chatAgent === "research"
+                  ? "Research"
+                  : "General"
+              : null
+          }
+          leading={<BackButton label={backLabel} onClick={goBack} />}
+          trailing={
+            <TitleBarActions
+              workspaceMode={workspaceMode}
+              isGoal={Boolean(state?.goal)}
+              goalView={goalView}
+              // No view transition: WebKit leaves the header's frost (backdrop
+              // blur) out of its snapshots, so it popped in after the crossfade.
+              onGoalViewChange={(view) => setGoalChatFor(view === "chat" ? activeGoalId : null)}
+              goalNeedsAnswer={goalWaitingOnUser}
+              goalTally={goalTally}
+              goalState={
+                state?.goal?.paused
+                  ? "paused"
+                  : running || (goalTally?.working ?? 0) > 0
+                    ? "running"
+                    : "stopped"
+              }
+              onGoalPauseChange={state?.goal?.phase === "active" ? setGoalPaused : undefined}
+              xpChips={xpChips}
+              running={running}
+              dirtyCount={state?.gitDirtyFileCount ?? 0}
+              needsGitInit={needsGitInit}
+              onInitGit={() => setShowInitGit(true)}
+              commitCommand={commitCommand}
+              hasCommit={hasCommit}
+              onCommit={() =>
+                submitText(
+                  `/${commitCommand}`,
+                  hasCommit ? "Committing\u2026" : "Setting up commits\u2026",
+                )
+              }
+            />
+          }
+        />
+
+        {/* Kept alive while hidden (Chat view), so switching back doesn't rebuild the farm. */}
+        {activeGoalId && (
+          <Activity mode={goalWorldOpen ? "visible" : "hidden"}>
+            <Suspense fallback={null}>
+              <GoalWorld
+                key={activeGoalId}
+                headerRef={workspaceHeaderRef}
+                goalId={activeGoalId}
                 running={running}
-                needsGitInit={needsGitInit}
-                onInitGit={() => setShowInitGit(true)}
-                shipKey={
-                  <ShipButton
-                    running={running}
-                    refreshKey={`${state?.gitBranch ?? ""}|${state?.gitDirtyFileCount ?? 0}`}
-                    project={state?.cwd ?? null}
-                    onShipped={(result) => {
-                      const { message, url } = shippedToast(result, state?.gitHubRepoUrl ?? null);
-                      toast(
-                        message,
-                        "success",
-                        undefined,
-                        url ? { label: "Open", onClick: () => void openUrl(url) } : undefined,
-                      );
-                    }}
-                    onReview={
-                      hasCommit ? () => askAgentFromGit("/commit", "Committing\u2026") : undefined
-                    }
-                    onAskAgent={askAgentFromGit}
-                    onShowChanges={() => setDeckPanel("git")}
-                  />
-                }
-                mapKey={
-                  canFeatureMap
-                    ? { open: mapShown, onToggle: mapShown ? closeMap : openMap, inPanel: mapShown }
-                    : undefined
-                }
-                liveKey={
-                  canLivePreview
-                    ? {
-                        state: liveKeyState,
-                        open: appPreview.open,
-                        onToggle: togglePreview,
-                        onToolsHost: setPreviewToolsHost,
-                        inPanel: previewShown,
-                      }
-                    : undefined
-                }
+                liveTools={liveToolFeed}
+                waitingOnUser={goalWaitingOnUser}
+                workers={goalWorkers}
+                ask={goalAskNotice}
+                kenSaid={kenSaid}
+                onShowChat={() => setGoalChatFor(activeGoalId)}
+                finish={shownGoalFinish}
+                onCloseFinish={() => setGoalFinish(null)}
+                kenStatus={kenStatus}
               />
-            ),
-            mainLabel: sessionTitle,
-            overlayHead: true,
-            ...(canLivePreview
-              ? {
-                  aside: asideIsMap ? (
-                    <FeatureMapPanel
-                      map={featureMap}
-                      open={mapShown}
-                      project={folderName ?? "This project"}
-                      overlay={shell.asideOverlay}
-                      toolsHost={shell.layout === "open" ? null : previewToolsHost}
-                      mapKey={mapShown ? <MapKey open onToggle={closeMap} /> : null}
-                      running={running}
-                      fixAll={canFeatureMap ? fixAll : null}
-                      onClose={closeMap}
-                    />
-                  ) : (
-                    <AppPreview
-                      preview={appPreview}
-                      project={folderName ?? "This project"}
-                      overlay={shell.asideOverlay}
-                      toolsHost={shell.layout === "open" ? null : previewToolsHost}
-                      liveKey={
-                        previewShown ? (
-                          <LiveKey state={liveKeyState} open onToggle={closePreview} />
-                        ) : null
-                      }
-                      onClose={closePreview}
-                      onPick={pickIntoComposer}
-                    />
-                  ),
-                  asideOpen: previewShown || mapShown,
-                  asideOverlay: shell.asideOverlay,
-                  asideWidth: asideIsMap ? featureMap.width : appPreview.width,
-                  onAsideWidth: asideIsMap ? featureMap.setWidth : appPreview.setWidth,
-                }
-              : {}),
-          },
-          <>
-            {/* Non-scrolling frame the same size as the chat viewport. The banner
+            </Suspense>
+          </Activity>
+        )}
+
+        {/* React owns chat visibility rather than a stylesheet override. Activity
+          keeps the draft and transcript state, and suspends hidden child effects. */}
+        <Activity mode={goalWorldOpen ? "hidden" : "visible"}>
+          {/* Non-scrolling frame the same size as the chat viewport. The banner
           lives HERE, not inside `.transcript` — `.transcript` scrolls, and an
           absolutely positioned child of a scrolling container is pinned to the
           top of the scrolled CONTENT, not the visible viewport, so in an
           existing session scrolled down it rendered far above what's on
           screen. Anchoring to this non-scrolling sibling keeps it pinned to
           what the user is actually looking at, at any scroll position. */}
-            <div ref={transcriptFrameRef} className="transcript-frame">
-              {workspaceMode === "code" && kenPowerBanner ? (
-                <KenPowerBanner mode={kenPowerBanner} onDone={() => setKenPowerBanner(null)} />
+          <div ref={transcriptFrameRef} className="transcript-frame">
+            {workspaceMode === "code" && kenPowerBanner && (
+              <KenPowerBanner mode={kenPowerBanner} onDone={() => setKenPowerBanner(null)} />
+            )}
+            <div
+              className="transcript"
+              ref={attachTranscript}
+              onScroll={onTranscriptScroll}
+              onWheel={onTranscriptWheel}
+            >
+              {!hydrated && items.length === 0 ? (
+                <TranscriptSkeleton />
               ) : (
-                levelNotice && (
-                  <AsciiNotice
-                    key={levelNotice.key}
-                    label={levelNotice.label}
-                    onDone={() => setLevelNotice(null)}
-                  />
-                )
-              )}
-              <div
-                className="transcript"
-                ref={attachTranscript}
-                onScroll={onTranscriptScroll}
-                onWheel={onTranscriptWheel}
-              >
-                {!hydrated && items.length === 0 ? (
-                  <TranscriptSkeleton />
-                ) : (
-                  <>
-                    {items.length === 0 &&
-                      (connectError !== null ? (
-                        <div className="picker-empty transcript-reveal" role="alert">
-                          <span>Couldn't connect to the agent.</span>
-                          <span style={{ color: theme.textDim }}>{connectError}</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={() => {
-                              // Restart the failed start first so the re-hydrate
-                              // waits on a fresh attempt, not the recorded failure.
-                              void retryWindowSession()
-                                .catch((e: unknown) =>
-                                  toast(
-                                    `Couldn't restart the agent: ${e instanceof Error ? e.message : String(e)}`,
-                                    "error",
-                                  ),
-                                )
-                                .finally(() => setHydrateNonce((n) => n + 1));
-                            }}
-                          >
-                            Try again
-                          </button>
-                        </div>
-                      ) : status === "ready" ? (
-                        <HomeView
-                          walkers={homeWalkers}
-                          cards={sessionCards}
-                          {...(workspaceMode === "chat"
-                            ? { phrases: CHAT_PHRASES, heading: "What's on your mind" }
-                            : workspaceMode === "motion"
-                              ? { phrases: MOTION_PHRASES, heading: "Let's make a video" }
-                              : {})}
-                        />
-                      ) : emptyTranscriptStatus(status) ? (
-                        <div className="line transcript-reveal" style={{ color: theme.textDim }}>
-                          {`\u273b ${emptyTranscriptStatus(status)}`}
-                        </div>
-                      ) : null)}
-                    <PromptSendProvider value={sendKenRecommendedPrompt}>
-                      <LiveTextContext.Provider value={liveText}>
-                        {mountedItems.flatMap((it) => {
-                          const transcriptRow = (
-                            <TranscriptRow
-                              key={it.id}
-                              item={it}
-                              view={chatView}
-                              animateIn={it.id >= liveFromId}
-                              consumeEntrance={entrances.consume}
-                              kenTalking={it.id === talkingKenId}
-                              planOutcome={
-                                it.kind === "plan" ? planOutcomeById.get(it.id) : undefined
-                              }
-                              timeMarkerLong={timeMarkerById.get(it.id)?.long}
-                              timeMarkerShort={timeMarkerById.get(it.id)?.short}
-                              replyTime={finalReplyIds.has(it.id)}
-                              errorActive={it.id === currentErrorId}
-                              errorModelPicker={
-                                it.kind === "error" && it.id === currentErrorId ? (
-                                  <ModelSelect
-                                    models={models}
-                                    currentModel={
-                                      it.scope === "ken_error" || it.scope === "autopilot_error"
-                                        ? (state?.kenModel ?? state?.model ?? "")
-                                        : (state?.model ?? "")
-                                    }
-                                    onSelect={
-                                      it.scope === "ken_error" || it.scope === "autopilot_error"
-                                        ? onSelectKenModel
-                                        : onSelectModel
-                                    }
-                                    disabled={running || kenRunning || autopilotReviewing}
-                                    title={
-                                      it.scope === "ken_error" || it.scope === "autopilot_error"
-                                        ? `Switch ${MENTOR_NAME}'s model`
-                                        : "Switch model"
-                                    }
-                                    label={
-                                      it.reason === "usage_limit"
-                                        ? "Switch provider"
-                                        : "Choose model"
-                                    }
-                                  />
-                                ) : undefined
-                              }
-                              onContentGrow={maybeScrollToBottom}
-                              queueId={queuedBubbleIds.get(it.id)}
-                              onCancelQueued={cancelQueuedMessage}
-                              onAskAnswer={answerAsk}
-                              onAskType={typeAskInstead}
-                              onRuleSuggestion={ruleSuggestionAction}
-                              shellActions={shellActions}
-                              {...(it.kind === "pr_card"
-                                ? {
-                                    prAnswer: prAnswerById.get(it.id),
-                                    running,
-                                    onPrShip: shipPr,
-                                    onPrRequestChanges: requestPrChanges,
+                <>
+                  {items.length === 0 &&
+                    (connectError !== null ? (
+                      <div className="picker-empty transcript-reveal" role="alert">
+                        <span>Couldn't connect to the agent.</span>
+                        <span style={{ color: theme.textDim }}>{connectError}</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            // Restart the failed start first so the re-hydrate
+                            // waits on a fresh attempt, not the recorded failure.
+                            void retryWindowSession()
+                              .catch((e: unknown) =>
+                                toast(
+                                  `Couldn't restart the agent: ${e instanceof Error ? e.message : String(e)}`,
+                                  "error",
+                                ),
+                              )
+                              .finally(() => setHydrateNonce((n) => n + 1));
+                          }}
+                        >
+                          Try again
+                        </button>
+                      </div>
+                    ) : status === "ready" ? (
+                      <WakeScreen
+                        chat={workspaceMode === "chat"}
+                        motion={workspaceMode === "motion"}
+                        goals={Boolean(state?.goal)}
+                      />
+                    ) : emptyTranscriptStatus(status) ? (
+                      <div className="line transcript-reveal" style={{ color: theme.textDim }}>
+                        {`\u273b ${emptyTranscriptStatus(status)}`}
+                      </div>
+                    ) : null)}
+                  <PromptSendProvider value={sendKenRecommendedPrompt}>
+                    <LiveTextContext.Provider value={liveText}>
+                      {visibleItems.flatMap((it) => {
+                        const transcriptRow = (
+                          <TranscriptRow
+                            key={it.id}
+                            item={it}
+                            view={chatView}
+                            animateIn={it.id >= liveFromId}
+                            consumeEntrance={entrances.consume}
+                            kenTalking={it.id === talkingKenId}
+                            errorActive={it.id === currentErrorId}
+                            errorModelPicker={
+                              it.kind === "error" && it.id === currentErrorId ? (
+                                <ModelSelect
+                                  models={models}
+                                  currentModel={
+                                    it.scope === "ken_error" || it.scope === "autopilot_error"
+                                      ? (state?.kenModel ?? state?.model ?? "")
+                                      : (state?.model ?? "")
                                   }
-                                : {})}
-                            />
+                                  onSelect={
+                                    it.scope === "ken_error" || it.scope === "autopilot_error"
+                                      ? onSelectKenModel
+                                      : onSelectModel
+                                  }
+                                  disabled={running || kenRunning || autopilotReviewing}
+                                  title={
+                                    it.scope === "ken_error" || it.scope === "autopilot_error"
+                                      ? `Switch ${MENTOR_NAME}'s model`
+                                      : "Switch model"
+                                  }
+                                  label={
+                                    it.reason === "usage_limit" ? "Switch provider" : "Choose model"
+                                  }
+                                  color={theme.primary}
+                                />
+                              ) : undefined
+                            }
+                            onContentGrow={maybeScrollToBottom}
+                            queueId={queuedBubbleIds.get(it.id)}
+                            onCancelQueued={cancelQueuedMessage}
+                            onAskAnswer={answerAsk}
+                            onAskType={typeAskInstead}
+                            onRuleSuggestion={ruleSuggestionAction}
+                            shellActions={shellActions}
+                          />
+                        );
+                        const row =
+                          it.kind === "ken" ? (
+                            <PromptSentProvider key={it.id} value={sentAfterKen.get(it.id) ?? []}>
+                              {transcriptRow}
+                            </PromptSentProvider>
+                          ) : (
+                            transcriptRow
                           );
-                          const row =
-                            it.kind === "ken" ? (
-                              <PromptSentProvider key={it.id} value={sentAfterKen.get(it.id) ?? []}>
-                                {transcriptRow}
-                              </PromptSentProvider>
-                            ) : (
-                              transcriptRow
-                            );
-                          // Zero-height landing spot for "You have new chats". A flat
-                          // keyed list, so rows never remount when it comes and goes.
-                          return it.id === firstNewId
-                            ? [
-                                <div
-                                  key="new-marker"
-                                  ref={newMarkerRef}
-                                  className="transcript-new-marker"
-                                  aria-hidden="true"
-                                />,
-                                row,
-                              ]
-                            : [row];
-                        })}
-                      </LiveTextContext.Provider>
-                    </PromptSendProvider>
-                  </>
-                )}
-              </div>
-              {items.length > 0 && (
-                <TranscriptJumpControls
-                  away={!following}
-                  hasNew={firstNewId !== null}
-                  askAt={askPlace === "above" || askPlace === "below" ? askPlace : null}
-                  onScrollToBottom={jumpToLatest}
-                  onJumpToNew={jumpToNew}
-                  onJumpToAsk={jumpToAsk}
-                />
+                        // Zero-height landing spot for "You have new chats". A flat
+                        // keyed list, so rows never remount when it comes and goes.
+                        return it.id === firstNewId
+                          ? [
+                              <div
+                                key="new-marker"
+                                ref={newMarkerRef}
+                                className="transcript-new-marker"
+                                aria-hidden="true"
+                              />,
+                              row,
+                            ]
+                          : [row];
+                      })}
+                    </LiveTextContext.Provider>
+                  </PromptSendProvider>
+                </>
               )}
             </div>
+            {items.length > 0 && (
+              <TranscriptJumpControls
+                away={!following}
+                hasNew={firstNewId !== null}
+                askAt={askPlace === "above" || askPlace === "below" ? askPlace : null}
+                onScrollToBottom={jumpToLatest}
+                onJumpToNew={jumpToNew}
+                onJumpToAsk={jumpToAsk}
+              />
+            )}
+          </div>
 
-            {/* The dock: everything below the conversation, floating over its
+          {/* The dock: everything below the conversation, floating over its
           bottom edge so messages scroll on behind it through a frost (the
           title bar's, mirrored). The transcript reserves the dock's height as
           padding (--dock-h, kept current by a ResizeObserver). */}
-            <div ref={dockRef} className="dock">
-              {/* Sub-agents walk on top of the pinned region as critters; the lane
+          <div ref={dockRef} className="dock">
+            {/* Sub-agents walk on top of the pinned region as critters; the lane
           opens (pushing the chat up) only while one is out. */}
-              <AsciiLane groups={critterGroups} />
-              <div ref={liveRegionRef} className="liveregion"></div>
+            <CritterFloor groups={critterGroups} />
+            <div ref={liveRegionRef} className="liveregion">
+              {/* Motion's starting points sit just above the deck and go away once
+            the conversation has its first message. */}
+              {workspaceMode === "motion" && hydrated && items.length === 0 && !running && (
+                <MotionStarters onPick={fillComposer} />
+              )}
+              {!toolsHidden && <LiveToolPanel entries={liveToolFeed} />}
+            </div>
 
-              <Deck
-                state={state}
-                hydrated={hydrated}
-                // A Goal works in a git repo too: its branch key opens the Git panel.
-                showGit={workspaceMode === "code"}
-                onMoveToWorktree={
-                  workspaceMode === "code" && !state?.goal ? moveToWorktree : undefined
-                }
-                panel={deckPanel}
-                onPanelChange={setDeckPanel}
-                mentor={
-                  workspaceMode === "code" ? { active: kenActive, onToggle: toggleMentor } : null
-                }
-                maxGas={
-                  workspaceMode === "code" ? { active: maxGas, onToggle: toggleMaxGas } : null
-                }
-                mentorOrder={
-                  workspaceMode === "code" ? { active: orderMode, onToggle: toggleOrderMode } : null
-                }
-                running={running}
-                contextPct={contextPct}
-                models={models}
-                modelsFailed={modelsFailed}
-                onSelectModel={onSelectModel}
-                onAttach={() => fileInputRef.current?.click()}
-                second={
-                  state?.goal
+            <Deck
+              state={state}
+              hydrated={hydrated}
+              // A Goal works in a git repo too: its branch key opens the Git panel.
+              showGit={workspaceMode === "code"}
+              onMoveToWorktree={
+                workspaceMode === "code" && !state?.goal ? moveToWorktree : undefined
+              }
+              panel={deckPanel}
+              onPanelChange={setDeckPanel}
+              mentor={
+                workspaceMode === "code" ? { active: kenActive, onToggle: toggleMentor } : null
+              }
+              maxGas={workspaceMode === "code" ? { active: maxGas, onToggle: toggleMaxGas } : null}
+              mentorOrder={
+                workspaceMode === "code" ? { active: orderMode, onToggle: toggleOrderMode } : null
+              }
+              running={running}
+              contextPct={contextPct}
+              models={models}
+              modelsFailed={modelsFailed}
+              onSelectModel={onSelectModel}
+              second={
+                state?.goal
+                  ? {
+                      name: "Critters",
+                      followLabel: GOALS_NAME,
+                      model: state.goal.critterModel ?? state.model,
+                      following: !state.goal.critterModel,
+                      disabled: false,
+                      onSelect: onSelectCritterModel,
+                    }
+                  : workspaceMode === "code" && state
                     ? {
-                        name: "Critters",
-                        followLabel: GOALS_NAME,
-                        model: state.goal.critterModel ?? state.model,
-                        following: !state.goal.critterModel,
-                        disabled: false,
-                        onSelect: onSelectCritterModel,
+                        name: MENTOR_NAME,
+                        followLabel: CODER_NAME,
+                        model: state.kenModel ?? state.model,
+                        following: !state.kenModelOverride,
+                        disabled: running || kenRunning || autopilotReviewing,
+                        onSelect: onSelectKenModel,
                       }
-                    : workspaceMode === "code" && state
-                      ? {
-                          name: MENTOR_NAME,
-                          followLabel: CODER_NAME,
-                          model: state.kenModel ?? state.model,
-                          following: !state.kenModelOverride,
-                          disabled: running || kenRunning || autopilotReviewing,
-                          onSelect: onSelectKenModel,
-                        }
-                      : null
-                }
-                tasks={tasks}
-                schedules={schedules}
-                onStopSchedule={stopSchedule}
-                projectHealth={projectHealth}
-                onReviewHealth={reviewProjectHealth}
-                tools={{
-                  preview: canLivePreview
-                    ? {
-                        title: "Live preview",
-                        meta: livePreview.status?.running ? "Running" : undefined,
-                        fit: true,
-                        body: (
-                          <LivePreviewPanel
-                            preview={livePreview}
-                            stack={appPreview.stack}
-                            onStartDevServer={() => {
-                              const start = previewStart(appPreview.stack);
-                              if (
-                                submitText(
-                                  start.prompt,
-                                  `${start.request} and open the live preview`,
-                                  {
-                                    keepInput: true,
-                                  },
-                                )
+                    : null
+              }
+              tasks={tasks}
+              schedules={schedules}
+              onStopSchedule={stopSchedule}
+              projectHealth={projectHealth}
+              onReviewHealth={reviewProjectHealth}
+              tools={{
+                preview: canLivePreview
+                  ? {
+                      title: "Live preview",
+                      meta: livePreview.status?.running ? "Running" : undefined,
+                      fit: true,
+                      body: (
+                        <LivePreviewPanel
+                          preview={livePreview}
+                          onStartDevServer={() => {
+                            if (
+                              submitText(
+                                START_DEV_SERVER_PROMPT,
+                                "Start the dev server and open the live preview",
+                                { keepInput: true },
                               )
-                                setDeckPanel(null);
-                            }}
-                          />
-                        ),
-                      }
-                    : undefined,
-                  folders:
-                    (state?.additionalRoots?.length ?? 0) > 0
-                      ? {
-                          title: "Added folders",
-                          meta: `${state?.additionalRoots?.length ?? 0} added`,
-                          body: (
-                            <FoldersPanel
-                              roots={state?.additionalRoots ?? []}
-                              busy={removingFolder}
-                              onRemove={(root) => void removeFolder(root)}
-                            />
-                          ),
-                        }
-                      : undefined,
-                  notes: {
-                    title: "Notes",
-                    meta: "Saved on this Mac",
-                    body: (
-                      <NotesModal
-                        value={notes}
-                        onChange={handleNotesChange}
-                        onClose={() => closeDeckPanel("notes")}
-                      />
-                    ),
-                  },
-                  todo:
-                    workspaceMode === "code"
-                      ? {
-                          title: "Tasks",
-                          meta: `${projectTasks.filter((t) => t.status !== "done").length} pending`,
-                          body: (
-                            <TasksModal
-                              tasks={projectTasks}
-                              running={running}
-                              onRun={handleRunTask}
-                              onRunAll={handleRunAllTasks}
-                              onDelete={handleDeleteTask}
-                              onClose={() => closeDeckPanel("todo")}
-                            />
-                          ),
-                        }
-                      : undefined,
-                  checklist:
-                    workspaceMode === "code" && !state?.goal
-                      ? {
-                          title: "Checklist",
-                          meta:
-                            checklistLoad.kind === "ready"
-                              ? `${checklistLoad.snapshot.items.filter((i) => i.status === "passed").length} of ${checklistLoad.snapshot.items.length} passing`
-                              : undefined,
-                          body: (
-                            <ChecklistScreen
-                              load={checklistLoad}
-                              running={running || checklistRunId !== null}
-                              activeId={checklistRunId}
-                              notice={checklistNotice}
-                              onRun={handleRunChecklistItem}
-                              onRetry={() => {
-                                setChecklistLoad({ kind: "loading" });
-                                void refreshChecklist();
-                              }}
-                            />
-                          ),
-                        }
-                      : undefined,
-                  // Goal windows show the attached project's score too (Usage →
-                  // Project Health), so the breakdown must open there as well.
-                  health:
-                    workspaceMode === "code"
-                      ? {
-                          title: "Project Health",
-                          body: (
-                            <ProjectHealthPanel
-                              health={projectHealth}
-                              onReview={reviewProjectHealth}
-                              onDone={() => closeDeckPanel("health")}
-                            />
-                          ),
-                        }
-                      : undefined,
-                  goal: state?.goal
+                            )
+                              setDeckPanel(null);
+                          }}
+                        />
+                      ),
+                    }
+                  : undefined,
+                folders:
+                  (state?.additionalRoots?.length ?? 0) > 0
                     ? {
-                        title: "Goal settings",
+                        title: "Added folders",
+                        meta: `${state?.additionalRoots?.length ?? 0} added`,
                         body: (
-                          <GoalSettingsModal
-                            context={state.goal.context ?? []}
-                            instructions={state.goal.instructions ?? ""}
-                            busy={running}
-                            onClose={() => closeDeckPanel("goal")}
-                            onSaved={(next) => {
-                              setState((s) =>
-                                s?.goal ? { ...s, goal: { ...s.goal, ...next } } : s,
-                              );
-                              // Newly attached repos bring their own slash commands.
-                              refreshCommands();
+                          <FoldersPanel
+                            roots={state?.additionalRoots ?? []}
+                            busy={removingFolder}
+                            onRemove={(root) => void removeFolder(root)}
+                          />
+                        ),
+                      }
+                    : undefined,
+                notes: {
+                  title: "Notes",
+                  meta: "Saved on this Mac",
+                  body: (
+                    <NotesModal
+                      value={notes}
+                      onChange={handleNotesChange}
+                      onClose={() => closeDeckPanel("notes")}
+                    />
+                  ),
+                },
+                todo:
+                  workspaceMode === "code"
+                    ? {
+                        title: "Tasks",
+                        meta: `${projectTasks.filter((t) => t.status !== "done").length} pending`,
+                        body: (
+                          <TasksModal
+                            tasks={projectTasks}
+                            running={running}
+                            onRun={handleRunTask}
+                            onRunAll={handleRunAllTasks}
+                            onDelete={handleDeleteTask}
+                            onClose={() => closeDeckPanel("todo")}
+                          />
+                        ),
+                      }
+                    : undefined,
+                checklist:
+                  workspaceMode === "code" && !state?.goal
+                    ? {
+                        title: "Checklist",
+                        meta:
+                          checklistLoad.kind === "ready"
+                            ? `${checklistLoad.snapshot.items.filter((i) => i.status === "passed").length} of ${checklistLoad.snapshot.items.length} passing`
+                            : undefined,
+                        body: (
+                          <ChecklistScreen
+                            load={checklistLoad}
+                            running={running || checklistRunId !== null}
+                            activeId={checklistRunId}
+                            notice={checklistNotice}
+                            onRun={handleRunChecklistItem}
+                            onRetry={() => {
+                              setChecklistLoad({ kind: "loading" });
+                              void refreshChecklist();
                             }}
                           />
                         ),
                       }
                     : undefined,
-                  scorecard: progress
-                    ? { title: "Scorecard", body: <ScorecardPanel snapshot={progress} /> }
+                // Goal windows show the attached project's score too (Usage →
+                // Project Health), so the breakdown must open there as well.
+                health:
+                  workspaceMode === "code"
+                    ? {
+                        title: "Project Health",
+                        body: (
+                          <ProjectHealthPanel
+                            health={projectHealth}
+                            onReview={reviewProjectHealth}
+                            onDone={() => closeDeckPanel("health")}
+                          />
+                        ),
+                      }
                     : undefined,
-                  brain:
-                    workspaceMode === "chat"
-                      ? {
-                          title: "Brain",
-                          body: <MemoryModal onClose={() => closeDeckPanel("brain")} />,
+                goal: state?.goal
+                  ? {
+                      title: "Goal settings",
+                      body: (
+                        <GoalSettingsModal
+                          context={state.goal.context ?? []}
+                          instructions={state.goal.instructions ?? ""}
+                          busy={running}
+                          onClose={() => closeDeckPanel("goal")}
+                          onSaved={(next) => {
+                            setState((s) => (s?.goal ? { ...s, goal: { ...s.goal, ...next } } : s));
+                            // Newly attached repos bring their own slash commands.
+                            refreshCommands();
+                          }}
+                        />
+                      ),
+                    }
+                  : undefined,
+                scorecard: progress
+                  ? { title: "Scorecard", body: <ScorecardPanel snapshot={progress} /> }
+                  : undefined,
+                brain:
+                  workspaceMode === "chat"
+                    ? {
+                        title: "Brain",
+                        body: <MemoryModal onClose={() => closeDeckPanel("brain")} />,
+                      }
+                    : undefined,
+              }}
+              progress={progress}
+              trophies={trophies.snapshot}
+              usageExtras={
+                windowTotal > 1 &&
+                windowIndex !== null && (
+                  <span
+                    className="deck-pm"
+                    title={`Window ${windowIndex} of ${windowTotal} · ⌘\` to cycle`}
+                  >
+                    Window {windowIndex} of {windowTotal}
+                  </span>
+                )
+              }
+              menu={
+                <DeckMenu
+                  workspaceMode={workspaceMode}
+                  isGoal={Boolean(state?.goal)}
+                  running={running}
+                  autopilot={state?.autopilot ?? false}
+                  autopilotReviewing={autopilotReviewing}
+                  onAutopilotChange={changeAutopilot}
+                  onNewSession={closeDeckThen(() => setConfirmNewSession(true))}
+                  onOpenNotes={() => setDeckPanel("notes")}
+                  onOpenMemories={() => setDeckPanel("brain")}
+                  projectTasks={projectTasks}
+                  onOpenTasks={openTasks}
+                  showChecklist={showChecklist}
+                  onOpenChecklist={openChecklist}
+                  onOpenLivePreview={
+                    canLivePreview
+                      ? () => {
+                          setDeckPanel("preview");
+                          void livePreview.start();
                         }
-                      : undefined,
-                }}
-                progress={progress}
-                trophies={trophies.snapshot}
-                usageExtras={
-                  windowTotal > 1 &&
-                  windowIndex !== null && (
-                    <span
-                      className="deck-pm"
-                      title={`Window ${windowIndex} of ${windowTotal}\n⌘\` to cycle`}
-                      data-tip="split"
-                    >
-                      Window {windowIndex} of {windowTotal}
-                    </span>
-                  )
-                }
-                menu={
-                  <DeckMenu
-                    workspaceMode={workspaceMode}
-                    isGoal={Boolean(state?.goal)}
-                    running={running}
-                    autopilot={state?.autopilot ?? false}
-                    autopilotReviewing={autopilotReviewing}
-                    onAutopilotChange={changeAutopilot}
-                    onNewSession={closeDeckThen(() => setConfirmNewSession(true))}
-                    onOpenNotes={() => setDeckPanel("notes")}
-                    onOpenMemories={() => setDeckPanel("brain")}
-                    projectTasks={projectTasks}
-                    onOpenTasks={openTasks}
-                    showChecklist={showChecklist}
-                    onOpenChecklist={openChecklist}
-                    onOpenLivePreview={
-                      canLivePreview
-                        ? () => {
-                            setDeckPanel("preview");
-                            void livePreview.start();
-                          }
-                        : undefined
-                    }
-                    livePreviewRunning={livePreview.status?.running ?? false}
-                    onOpenFeatureMap={canFeatureMap ? closeDeckThen(openMap) : undefined}
-                    hasHealth={projectHealth !== null}
-                    onOpenHealth={() => setDeckPanel("health")}
-                    onOpenRadio={() => setDeckPanel("radio")}
-                    onOpenGoalSettings={state?.goal ? () => setDeckPanel("goal") : undefined}
-                    onAddFolder={closeDeckThen(() => void addFolder())}
-                    onRemoveFolder={
-                      (state?.additionalRoots?.length ?? 0) > 0
-                        ? () => setDeckPanel("folders")
-                        : undefined
-                    }
-                    canExport={items.length > 0}
-                    exporting={exporting}
-                    onExport={closeDeckThen(() => void exportTranscript())}
-                    onBack={closeDeckThen(goBack)}
-                    backLabel={backLabel}
-                  />
-                }
-                status={
-                  /* The deck's status line is whoever is working: a manual @Ken
+                      : undefined
+                  }
+                  livePreviewRunning={livePreview.status?.running ?? false}
+                  hasHealth={projectHealth !== null}
+                  onOpenHealth={() => setDeckPanel("health")}
+                  onOpenRadio={() => setDeckPanel("radio")}
+                  onOpenGoalSettings={state?.goal ? () => setDeckPanel("goal") : undefined}
+                  onAddFolder={closeDeckThen(() => void addFolder())}
+                  onRemoveFolder={
+                    (state?.additionalRoots?.length ?? 0) > 0
+                      ? () => setDeckPanel("folders")
+                      : undefined
+                  }
+                  canExport={items.length > 0}
+                  exporting={exporting}
+                  onExport={closeDeckThen(() => void exportTranscript())}
+                  onArrange={() => setToolsHiddenPersisted(true)}
+                  onBack={closeDeckThen(goBack)}
+                  backLabel={backLabel}
+                />
+              }
+              status={
+                /* The deck's status line is whoever is working: a manual @Ken
                  reply shows Ken's bar there in place of GG's (an automatic
                  review stays in GG's task row). */
-                  workspaceMode === "code" && kenRunning && !running && !autopilotReviewing ? (
-                    <KenActivityBar runStartTs={kenRunStartTs} tokens={kenTokens} />
-                  ) : (
-                    <ActivityBar
-                      // Mounted afresh once the session has loaded, with its
-                      // real progress already in hand.
-                      key={hydrated ? "session" : "opening"}
-                      opening={!hydrated}
-                      running={running}
-                      runStartedAt={runStartedAt}
-                      activity={barActivity}
-                      cancelling={cancelling}
-                      tokens={tokens}
-                      doneStatus={doneStatus}
-                      isThinking={isThinking}
-                      thinkingStartTs={thinkingStartTs}
-                      thinkingAccumMs={thinkingAccumMs}
-                      planTotal={workspaceMode !== "code" ? 0 : planTotal}
-                      planDone={workspaceMode !== "code" ? 0 : Math.min(planDone.size, planTotal)}
-                      fixes={fixesBadge}
-                      fixesOpen={fixesOpen}
-                      onOpenFixes={() => setFixesOpen(true)}
-                    />
-                  )
-                }
-                composer={
-                  <Composer
-                    workspaceMode={workspaceMode}
-                    composerRef={composerRef}
-                    isFileDragOver={isFileDragOver}
-                    scheduleInvalid={scheduleInvalid}
-                    scheduleDraft={scheduleDraft}
-                    running={running}
-                    kenRunning={kenRunning}
-                    autopilotReviewing={autopilotReviewing}
-                    cancelling={cancelling}
-                    sendDisabled={sendDisabled}
-                    input={input}
-                    setInput={setInput}
-                    caret={caret}
-                    setCaret={setCaret}
-                    fillScheduleInterval={fillScheduleInterval}
-                    slashOpen={slashOpen}
-                    slashMatches={slashMatches}
-                    clampedSlashIndex={clampedSlashIndex}
-                    pickSlashCommand={pickSlashCommand}
-                    setSlashIndex={setSlashIndex}
-                    mentionOpen={mentionOpen}
-                    fileMatches={fileMatches}
-                    clampedFileIndex={clampedFileIndex}
-                    mention={mention}
-                    setMention={setMention}
-                    pickMentionFile={pickMentionFile}
-                    setFileIndex={setFileIndex}
-                    updateMention={updateMention}
-                    attachments={attachments}
-                    attachmentsLoading={attachmentsLoading}
-                    removeAttachment={removeAttachment}
-                    addFiles={addFiles}
-                    fileInputRef={fileInputRef}
-                    mentionedPaths={mentionedPaths}
-                    removeMentionChip={removeMentionChip}
-                    picked={
-                      previewPick
-                        ? {
-                            label: pickedLabel(previewPick.element),
-                            title: `${previewPick.page?.route ?? previewPick.url} · ${previewPick.element.selector}`,
-                          }
-                        : null
-                    }
-                    onRemovePicked={() => setPreviewPick(null)}
-                    sendCount={sendCount}
-                    enhanceAnim={enhanceAnim}
-                    onEnhanceAnimDone={onEnhanceAnimDone}
-                    enhancement={enhancement}
-                    setEnhancement={setEnhancement}
-                    enhancing={enhancing}
-                    enhanceHintVisible={enhanceHintVisible && !shellMode}
-                    shellMode={shellMode}
-                    shellMenu={shellMenu}
-                    runEnhance={runEnhance}
-                    kenActive={kenActive}
-                    orderMode={orderMode && workspaceMode === "code"}
-                    kenInputParts={kenInputParts}
-                    attachInput={attachInput}
-                    displayPlaceholder={displayPlaceholder}
-                    lastKeystrokeAtRef={lastKeystrokeAtRef}
-                    historyIndex={historyIndex}
-                    setHistoryIndex={setHistoryIndex}
-                    navigateHistory={navigateHistory}
-                    submit={submit}
-                    requestCancel={requestCancel}
-                    dictation={dictation}
+                workspaceMode === "code" && kenRunning && !running && !autopilotReviewing ? (
+                  <KenActivityBar
+                    runStartTs={kenRunStartTs}
+                    tokens={kenTokens}
+                    toolsHidden={toolsHidden}
+                    onToggleTools={toggleTools}
                   />
-                }
-              />
-            </div>
-            {fixesOpen && fixesBadge && fixAll.state && (
-              <FixesPanel
-                state={fixAll.state}
-                onControl={fixAll.control}
-                onClose={() => setFixesOpen(false)}
-                // Not from the run's own folder: this window already shows it.
-                onOpen={
-                  fixAll.state.worktree && fixAll.state.worktree !== state?.cwd
-                    ? (cwd, sessionPath) => void moveToWorktree(cwd, sessionPath)
-                    : undefined
-                }
-              />
-            )}
-            {/* Covers the chat panel only: the sidebar and preview stay in reach. */}
-            {workspaceMode === "code" && (planReview ?? closingPlan) !== null && (
-              <PlanReviewModal
-                key={planReviewAttempt}
-                content={planReview ?? closingPlan ?? ""}
-                // Autopilot Ken reviews submitted plans himself; the indicator tells
-                // the user, but manual Accept/Reject stays live and always wins.
-                kenReviewing={autopilotReviewing}
-                onAccept={() => decidePlan(() => void acceptPlan())}
-                onFeedback={(feedback) => decidePlan(() => sendPlanFeedback(feedback))}
-                onReject={() => decidePlan(rejectPlan)}
-                onDone={() => setClosingPlan(null)}
-              />
-            )}
-          </>,
-        )}
+                ) : (
+                  <ActivityBar
+                    running={running}
+                    runStartedAt={runStartedAt}
+                    activity={barActivity}
+                    cancelling={cancelling}
+                    tokens={tokens}
+                    doneStatus={doneStatus}
+                    isThinking={isThinking}
+                    thinkingStartTs={thinkingStartTs}
+                    thinkingAccumMs={thinkingAccumMs}
+                    planTotal={workspaceMode !== "code" ? 0 : planTotal}
+                    planDone={workspaceMode !== "code" ? 0 : Math.min(planDone.size, planTotal)}
+                    toolsHidden={toolsHidden}
+                    hasToolFeed={liveToolFeed.length > 0}
+                    onToggleTools={toggleTools}
+                  />
+                )
+              }
+              composer={
+                <Composer
+                  workspaceMode={workspaceMode}
+                  composerRef={composerRef}
+                  isFileDragOver={isFileDragOver}
+                  scheduleInvalid={scheduleInvalid}
+                  scheduleDraft={scheduleDraft}
+                  running={running}
+                  kenRunning={kenRunning}
+                  autopilotReviewing={autopilotReviewing}
+                  cancelling={cancelling}
+                  sendDisabled={sendDisabled}
+                  input={input}
+                  setInput={setInput}
+                  caret={caret}
+                  setCaret={setCaret}
+                  fillScheduleInterval={fillScheduleInterval}
+                  slashOpen={slashOpen}
+                  slashMatches={slashMatches}
+                  clampedSlashIndex={clampedSlashIndex}
+                  pickSlashCommand={pickSlashCommand}
+                  setSlashIndex={setSlashIndex}
+                  mentionOpen={mentionOpen}
+                  fileMatches={fileMatches}
+                  clampedFileIndex={clampedFileIndex}
+                  mention={mention}
+                  setMention={setMention}
+                  pickMentionFile={pickMentionFile}
+                  setFileIndex={setFileIndex}
+                  updateMention={updateMention}
+                  attachments={attachments}
+                  attachmentsLoading={attachmentsLoading}
+                  removeAttachment={removeAttachment}
+                  addFiles={addFiles}
+                  fileInputRef={fileInputRef}
+                  mentionedPaths={mentionedPaths}
+                  removeMentionChip={removeMentionChip}
+                  sendCount={sendCount}
+                  enhanceAnim={enhanceAnim}
+                  onEnhanceAnimDone={onEnhanceAnimDone}
+                  enhancement={enhancement}
+                  setEnhancement={setEnhancement}
+                  enhancing={enhancing}
+                  enhanceHintVisible={enhanceHintVisible && !shellMode}
+                  shellMode={shellMode}
+                  shellMenu={shellMenu}
+                  runEnhance={runEnhance}
+                  kenActive={kenActive}
+                  orderMode={orderMode && workspaceMode === "code"}
+                  kenInputParts={kenInputParts}
+                  attachInput={attachInput}
+                  displayPlaceholder={displayPlaceholder}
+                  lastKeystrokeAtRef={lastKeystrokeAtRef}
+                  historyIndex={historyIndex}
+                  setHistoryIndex={setHistoryIndex}
+                  navigateHistory={navigateHistory}
+                  submit={submit}
+                  requestCancel={requestCancel}
+                  dictation={dictation}
+                />
+              }
+            />
+
+            <UpdateBanner appUpdate={appUpdate} />
+          </div>
+        </Activity>
 
         {workspaceMode === "code" && showInitGit && (
           <InitGitModal
@@ -4557,12 +3550,12 @@ function App(): React.ReactElement {
 
         {confirmNewSession && (
           <ConfirmModal
-            title={workspaceMode === "chat" ? "Start a new chat?" : "Start a new session?"}
+            title={workspaceMode === "chat" ? "New Chat" : "New Session"}
             // Nothing is cleared: `newSession()` writes a NEW session file and
             // leaves the old one on disk, still listed and re-openable. Saying
             // "will be cleared" made a safe action read as destructive.
             message="Start fresh? This conversation stays saved."
-            confirmLabel={workspaceMode === "chat" ? "New chat" : "New session"}
+            confirmLabel={workspaceMode === "chat" ? "New Chat" : "New Session"}
             busy={newSessionBusy}
             onConfirm={() => void startNewSession()}
             onClose={() => setConfirmNewSession(false)}
@@ -4573,11 +3566,23 @@ function App(): React.ReactElement {
           workspace mode, and its tool call stays blocked until we answer. */}
         <McpElicitModal />
 
+        {workspaceMode === "code" && planReview !== null && (
+          <PlanReviewModal
+            key={planReviewAttempt}
+            content={planReview}
+            // Autopilot Ken reviews submitted plans himself; the indicator tells
+            // the user, but manual Accept/Reject stays live and always wins.
+            kenReviewing={autopilotReviewing}
+            onAccept={acceptPlan}
+            onFeedback={sendPlanFeedback}
+            onReject={rejectPlan}
+          />
+        )}
+
         {/* Settings reached from the menu-bar tray. Rendered in every view branch
           (Home, picker, workspace) because the tray targets a WINDOW and can't
           know which of the three it is showing. */}
         {showTraySettings && <SettingsModal onClose={closeTraySettings} />}
-        {sessionDialogEl}
 
         {/* Workspace toasts (saved transcript, Remote on/off, rank-up) need their
           own host: the one in the Home/Settings branch isn't mounted here. */}

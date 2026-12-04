@@ -5,7 +5,6 @@ import { Modal } from "./Modal";
 import { ModalDismissButton } from "./modal-embed";
 import { withViewTransition } from "./view-transition";
 
-vi.mock("./agent", () => ({ openUrl: vi.fn() }));
 vi.mock("./view-transition", () => ({
   withViewTransition: vi.fn((update: () => void) => update()),
 }));

@@ -1,67 +1,58 @@
 # Sessions, history and the transcript
 
 ## Contents
-
 - Starting a new session
 - Resuming an earlier session
 - Claude Code and Codex conversations
 - Hiding and deleting
 - Undo, checkpoints and rewind
 - Exporting a chat
-- The title row
+- The workspace header
 - The More panel
 - Context usage and compaction
 - The transcript
 - Images in the transcript
-- Answering GG's questions
+- Answering GC's questions
 - MCP server input requests
 - Error notices
 - Toasts and confirmations
 - Moving around the transcript
 - Common questions
 
-A session is one conversation with GG in one window. This page covers starting, resuming and saving sessions, how much context they use, and everything that shows up in the transcript. For the composer, `!` commands and `/` commands see `code-mode.md`. For Chat, Motion and Goals windows see `chat-motion-goals.md`. For where saved sessions live on disk see `troubleshooting-and-data.md`.
+A session is one conversation with GC in one window. This page covers starting, resuming and saving sessions, how much context they use, and everything that shows up in the transcript. For the composer, `!` commands and `/` commands see `code-mode.md`. For Chat, Motion and Goals windows see `chat-motion-goals.md`. For where saved sessions live on disk see `troubleshooting-and-data.md`.
 
 ## Starting a new session
 
-- Click a mode on the icon rail (**Code**, **Chat**, **Goal** or **Motion**). For Code, click the + next to a project in the sidebar, or open a new folder with **Open a project**. **Chat** and **Motion** open a fresh session straight away, and **Goal** opens the **New goal** page.
-- The **+** at the top of the icon rail (**New session**) goes back to Home, where you can start fresh. While Chat is picked it reads **New chat** and opens a fresh chat; while Goal is picked it reads **New goal** and opens the **New goal** page; while Motion is picked it reads **New video**.
-- In the sidebar, point at a project and click its + (**New session here**) to start a fresh session in it right away.
+- From Home, open a project and click **+ New session**.
 - Inside a window, open the **More** panel and click **New session** (in a Chat window it reads **New chat**). It starts a fresh session in the same window and project.
-- New session is greyed out while GG is running. Stop the run or wait for it to finish first.
+- New session is greyed out while GC is running. Stop the run or wait for it to finish first.
 - A new session starts with an empty context. Skills and MCP tools added since the last session are picked up.
 
 ## Resuming an earlier session
 
-- The sidebar lists each project's recent sessions under **Projects**. Click one to reopen it. Each row starts with its status mark (see `getting-started.md`).
-- For the full list, right-click the project in the sidebar and choose **All sessions**, or use **All sessions** in the **More** panel of a code window. Its earlier sessions are listed, with a search box and **+ New session**.
-- Clicking a project's row in the sidebar folds its sessions away, or shows them again. A chevron shows which way it is, and the choice is remembered on this computer. A search shows every match, even in folded projects.
-- A session that is open in a window is listed once, under its project, with "Open here" or "Open in another window" in its tooltip.
+- On Home, click a project. Its earlier sessions are listed.
 - Each row shows a preview of the conversation, when it was last active, and how many messages it has (for example "42 msgs").
-- Click a row to reopen it. If the session is already open in another window, that window comes to the front instead. Otherwise it opens here, even while this window is working: the session you leave keeps working in the background, with a turning ring on its row, and clicking it again picks it back up. The transcript comes back as the real back-and-forth, including files you referenced.
+- Click a row to reopen it. The transcript comes back as the real back-and-forth, including files you referenced.
 - If the project has none yet, the list says **No previous sessions yet.** If the list fails to load, click **Try again**.
-- To search, type part of a session title or project name in the **Search** field at the top of the sidebar.
-- To go back to the project's sessions from an open code window, use **All sessions** in the **More** panel. Chats, videos and goals are listed in the sidebar.
+- To go back to the list from an open window, use **Projects** in the **More** panel (**All chats** in a Chat window, **All goals** in a Goal window).
 
 ## Claude Code and Codex conversations
 
 - Projects and sessions from Claude Code and Codex show up in the same lists, with a **Claude Code** or **Codex** badge.
-- Hovering over one of these sessions says it opens as a GG Coder session.
-- Clicking it imports the conversation and opens it as a normal GG Coder session.
+- Hovering over one of these sessions says it opens as a GODIK CODER session.
+- Clicking it imports the conversation and opens it as a normal GODIK CODER session.
 
 ## Hiding and deleting
 
-- A project can be taken off the sidebar with **Remove from list** in its right-click menu.
-- The session list has no delete button. Saved sessions are files under `~/.gg/sessions`. Deleting files there removes that history; do it with GG Coder closed. See `troubleshooting-and-data.md`.
-- Old sessions are pruned at startup based on a retention setting. Chat agents' conversations and sub-agent transcripts keep 30 days. A goal's conversations are never pruned while the goal exists.
-- Pruned conversations, and files you attached (`<project>/.gg/uploads`) unused for 30 days, go to `~/.gg/trash/<date>/` first, under their original path, and are deleted for good after 7 days. To bring one back, move it from there to the same place under `~/.gg`.
-- GG-made worktrees (`~/.gg/worktrees`) untouched for 14 days are removed at launch when they have no uncommitted changes, no commits outside a branch, no open window and no Fix all run in them. Their branch stays, so the worktree can be made again.
+- A project can be hidden from the Home list with its x button (**Hide from this list**).
+- The session list has no delete button. Saved sessions are files under `~/.gg/sessions`. Deleting files there removes that history; do it with GODIK CODER closed. See `troubleshooting-and-data.md`.
+- Old sessions are pruned at startup based on a retention setting.
 
 ## Undo, checkpoints and rewind
 
 - The app has no button to rewind a conversation or undo the agent's file edits.
-- GG keeps per-chat checkpoint folders on disk (`~/.gg/checkpoints`), cleaned up after 30 days without use, but there is no on-screen control for restoring them.
-- To undo file changes, use git (for example ask GG to revert a file, or run `!git restore <file>`), or start a **New session** to drop the conversation context.
+- GC keeps per-chat checkpoint folders on disk (`~/.gg/checkpoints`), cleaned up after 30 days without use, but there is no on-screen control for restoring them.
+- To undo file changes, use git (for example ask GC to revert a file, or run `!git restore <file>`), or start a **New session** to drop the conversation context.
 
 ## Exporting a chat
 
@@ -69,36 +60,35 @@ A session is one conversation with GG in one window. This page covers starting, 
 - It reads **Exporting…** while it saves, and it is disabled when the chat is still empty.
 - Goal windows don't offer it.
 
-## The title row
+## The workspace header
 
-The row at the top of every window's main panel. It is frosted, so the chat scrolls underneath it.
+The one-row bar at the top of every window:
 
-- Left: the session's status mark (a turning ring while working, a small pixel check when done, ? needs you, × failed; nothing before anything has run).
-- Then where the session lives: in a code project, the folder name. Hover it for the full context: folder, branch, uncommitted files, GitHub issues and pull requests, extra folders. Click it to open the folder. Chat windows show the agent's name (General, Research or Therapist), Motion and Goal windows say so.
-- Then the session's title, which is its first prompt.
+- Left: the back key.
+- Centre: the project name with its colour dot. Each project gets its own colour so windows are easy to tell apart. Hover for the full context: folder, branch, uncommitted files, GitHub issues and pull requests, extra folders. Click the name to open the folder.
+- Chat windows show the conversation's title instead of a folder, plus the agent's name.
 - Right, in Code windows: **Commit** with the number of uncommitted files, **Clean** when there is nothing to commit, or **Initialize Git** when the folder isn't a git repository yet.
-- Right, in a started Goal: one readout with a status mark, the working/done/failed counts that aren't zero, and the pause/play button.
-- XP gains float up briefly from the right of the row.
-- There's no back button in the title row. Use the sidebar, the rail, or **All sessions** in the **More** panel (code windows).
+- Right, in a started Goal: the **Chat** and **Workers** switch, a working/done/failed tally, and the pause/play button.
+- XP gains float up briefly from the right of the bar.
 
 ## The More panel
 
 The deck runs along the bottom of the window. Its **More** key (shown as ⋯) opens the **More** panel, which holds these keys (which ones appear depends on the window):
 
 - **New session** / **New chat**: start fresh in this window.
-- **Autopilot** (Code): after each run, Ken reviews the work and GG continues if it needs changes. See `code-mode.md`.
+- **Autopilot** (Code): after each run, Godik reviews the work and GC continues if it needs changes. See `code-mode.md`.
 - **Checklist** (Code): the project health checklist.
 - **Project Health** (Code, once a score exists): scores for file size, hygiene, safety and debt.
 - **Notes**: your notes.
 - **Tasks** (Code): the project's tasks, with a count of pending ones.
-- **Live preview** (Code): open your running app in the browser with GG's chat on it. See `code-mode.md`.
-- **Add folder** / **Remove folder** (Code and Chat): let GG work in another folder too, or drop one. See `code-mode.md`.
+- **Live preview** (Code): open your running app in the browser with GC's chat on it. See `code-mode.md`.
+- **Add folder** / **Remove folder** (Code and Chat): let GC work in another folder too, or drop one. See `code-mode.md`.
 - **Brain** (Chat): memories and Jiwa. See `chat-motion-goals.md`.
 - **Goal settings** (Goals).
 - **Radio**: internet radio.
 - **Export chat**: save the conversation as Markdown.
 - **Arrange**: tidy the open windows on screen.
-- **All sessions** (Code): this project's full session list.
+- **Projects** / **All chats** / **All goals**: back to the list.
 
 ## Context usage and compaction
 
@@ -106,34 +96,33 @@ The deck runs along the bottom of the window. Its **More** key (shown as ⋯) op
 - Click it to open the **Usage** panel. The **Context** meter shows how full the model's context window is, next to your plan's usage windows where the provider reports them.
 - Compaction summarises older messages so the conversation fits again. It happens automatically when the context gets close to full.
 - To compact by hand, send `/compact`. Add a focus to say what the summary should keep, for example `/compact the database migration decisions`.
-- While it works, a line led by a walking critter silhouette appears in the transcript (for example "A critter is munching on the context…"), then a done line saying how many messages became how many.
+- While it works, a critter line appears in the transcript (for example "A critter is munching on the context…"), then a done line saying how many messages became how many.
 - Session titles survive compaction.
 
 ## The transcript
 
-- Time markers: a thin line with the time sits above the first message ("Started 9:41 AM") and above any message sent 2 hours or more after the one before, or on a new day ("3 hours later · 11:18 AM"). Point at your message, or at the end of GG's answer, to see the time. Older conversations from before times were recorded show none.
-- Your messages and GG's replies, rendered as Markdown. Replies stream in as they are written; new words resolve out of ░▒▓ dust.
+- Your messages and GC's replies, rendered as Markdown. Replies stream in as they are written.
 - Code blocks have a **Copy** button (it shows **Copied** after clicking).
 - Files you referenced with `@` are listed with the message they were sent with.
-- Images you attached appear above your message, on the right. GG's and tools' images show on their own, rounded, with the file name as a tooltip; hover one for its save button. Click any image in the chat (yours, GG's or a tool's), or a link GG gives to a picture file, to see it full size inside the app over a dimmed, blurred window; it grows out of its spot. Screenshots and generated images open from their original file at full quality, never enlarged past their own size, so they stay sharp. Click outside it, press Escape or click the x (**Close image**) to shrink it back.
-- Tool calls appear as compact rows as GG works. The status line in the deck says what GG is doing while a run is going.
-- Hook and review lines from Ken and Autopilot appear as short notes, such as "Plan looks solid. Approved it — implementation is underway."
-- Shell commands you ran with `!` show their output with **Stop** while running and **Copy** after. **GG will see this with your next message** means the output is waiting to be sent; **Shared with GG** means GG has already received it.
+- Images you attached appear in your message; click one to open it in the image viewer.
+- Tool calls appear as compact rows as GC works. While a run is going, one floating line above the deck shows the current step, for example a command it is running, and says so if it failed.
+- Hook and review lines from Godik and Autopilot appear as short notes, such as "Plan looks solid. Approved it — implementation is underway."
+- Shell commands you ran with `!` show their output with **Stop** while running and **Copy** after. **GC will see this with your next message** means the output is waiting to be sent; **Shared with GC** means GC has already received it.
 
 ## Images in the transcript
 
-- Images GG shows you appear as cards with the file name. Click a card to open the file; use **Save image** to save a full-size copy wherever you choose.
-- While GG generates an image, a card reads **Creating image** (or **Creating GIF**). You can play a small snake game on it with the arrow keys while you wait; Escape stops it.
+- Images GC shows you appear as cards with the file name. Click a card to open the file; use **Save image** to save a full-size copy wherever you choose.
+- While GC generates an image, a card reads **Creating image** (or **Creating GIF**). You can play a small snake game on it with the arrow keys while you wait; Escape stops it.
 
-## Answering GG's questions
+## Answering GC's questions
 
-When GG needs a decision, a question card appears at the bottom of the transcript.
+When GC needs a decision, a question card appears at the bottom of the transcript.
 
 - Click an option, or press its number key (a hint under the card says which keys work). One option may be marked **Recommended**.
 - For questions that accept free text, just start typing to answer in your own words. Text questions show **Type your answer** and an **Answer** button; once sent it shows **Answered**.
 - Multi-choice questions let you pick several, then confirm. With several questions in one card, the button says how many are left, then **Send answers**.
-- If the question is no longer needed, the card says it was cancelled. If GG carried on without you, the card says it continued with its best guess and your answer will still be sent.
-- With Autopilot on, Ken may answer for you: the card shows **Ken:** and his answer, or **Ken left this one for you** with his reason when it's your call. See `ken-and-autopilot.md`.
+- If the question is no longer needed, the card says it was cancelled. If GC carried on without you, the card says it continued with its best guess and your answer will still be sent.
+- With Autopilot on, Godik may answer for you: the card shows **Godik:** and his answer, or **Godik left this one for you** with his reason when it's your call. See `ken-and-autopilot.md`.
 - There is no skip button; to skip, send a normal message instead, or answer in your own words.
 - If a question is scrolled off screen, **You have a new question** jumps to it.
 
@@ -149,7 +138,7 @@ When GG needs a decision, a question card appears at the bottom of the transcrip
 - When a run fails, a notice appears in the transcript with a headline (or **Something went wrong**) and a line of guidance.
 - **Details** opens what was reported: the message, provider, HTTP status, request ID and time. If there's nothing more it says **No additional detail was supplied.**
 - For plan limits, model access, missing capabilities or an outdated app, the notice includes a model picker so you can switch model right there and carry on.
-- Errors from Ken or Autopilot are prefixed "Ken:" or "Autopilot:". Old errors from earlier attempts are marked as from a previous attempt.
+- Errors from Godik or Autopilot are prefixed "Godik:" or "Autopilot:". Old errors from earlier attempts are marked as from a previous attempt.
 
 ## Toasts and confirmations
 
@@ -165,28 +154,16 @@ When GG needs a decision, a question card appears at the bottom of the transcrip
 ## Common questions
 
 Q: How do I start a new session?
-A: Open the **More** panel (the ⋯ key on the bottom bar) and click **New session** (**New chat** in a Chat window). Or click a mode on the icon rail, such as **Code**, choose the project and click **+ New session**.
+A: Open the **More** panel (the ⋯ key on the bottom bar) and click **New session** (**New chat** in a Chat window), or pick a project on Home and click **+ New session**.
 
 Q: Can I go back to an old conversation?
-A: Yes. Click it in the sidebar under its project, or click the + that appears when you point at the project to see all its sessions. It reopens with the full transcript.
+A: Yes. On Home, click the project and click the session in its list. It reopens with the full transcript.
 
-Q: How do I find an old session?
-A: Type part of its title or the project name in the **Search** field at the top of the sidebar.
-
-Q: What happens to a working session when I open another one?
-A: It keeps working in the background, with a turning ring on its row. Click the row to go back to it. If it was already open in another window, that window comes to the front instead.
-
-Q: Can I continue a Claude Code or Codex conversation in GG Coder?
-A: Yes. Those sessions appear in the project's list with a **Claude Code** or **Codex** badge; clicking one imports it and opens it as a GG Coder session.
+Q: Can I continue a Claude Code or Codex conversation in GODIK CODER?
+A: Yes. Those sessions appear in the project's list with a **Claude Code** or **Codex** badge; clicking one imports it and opens it as a GODIK CODER session.
 
 Q: How do I delete a session?
-A: There's no delete button in the app. Saved sessions are files in `~/.gg/sessions`; delete them there with GG Coder closed.
-
-Q: When did I send this message?
-A: Point at it: its time shows beside your message, or under the end of GG's answer. Lines like "3 hours later · 11:18 AM" mark longer breaks.
-
-Q: A conversation or attachment disappeared after a while. Can I get it back?
-A: For 7 days, yes: it's in `~/.gg/trash/<date>/` under its original path. Move it back with GG Coder closed.
+A: There's no delete button in the app. Saved sessions are files in `~/.gg/sessions`; delete them there with GODIK CODER closed.
 
 Q: Can I undo what the agent did or rewind the chat?
 A: The app has no rewind or undo button. Use git to revert file changes, or start a **New session**.
@@ -200,17 +177,17 @@ A: Look at the ring in the deck, or click it to open **Usage** and read the **Co
 Q: How do I compact the conversation?
 A: Send `/compact`, optionally with a focus such as `/compact keep the API decisions`. It also happens automatically when the context is nearly full.
 
-Q: How do I answer GG's question?
+Q: How do I answer GC's question?
 A: Click an option or press its number, or start typing to answer in your own words. For multi-choice, pick several and confirm.
 
-Q: Can I skip GG's question?
+Q: Can I skip GC's question?
 A: There's no skip button. Type your own answer, such as "skip this, use your best judgement".
 
 Q: An MCP server is asking for input. What do I do?
-A: Fill in the dialog and click **Send**, or click **Decline** or **Cancel**. GG waits until you choose.
+A: Fill in the dialog and click **Send**, or click **Decline** or **Cancel**. GC waits until you choose.
 
-Q: What does "Shared with GG" mean?
-A: It's on output from a `!` command you ran: GG has already received it. **GG will see this with your next message** means it hasn't been sent yet.
+Q: What does "Shared with GC" mean?
+A: It's on output from a `!` command you ran: GC has already received it. **GC will see this with your next message** means it hasn't been sent yet.
 
 Q: How do I see the full error?
 A: Click **Details** on the error notice. For limit or access errors you can switch model from the notice itself.

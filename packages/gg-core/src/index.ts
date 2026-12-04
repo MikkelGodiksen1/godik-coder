@@ -8,6 +8,7 @@ export * from "./point-scale.js";
 export * from "./paths.js";
 export * from "./logger.js";
 export * from "./file-lock.js";
+export * from "./claude-code/keychain.js";
 export * from "./claude-code/runtime.js";
 export * from "./claude-code/sign-in.js";
 export * from "./claude-code/usage.js";

@@ -3,7 +3,6 @@
 // platinum trophy charges longer and spins more). Every tier lands on the same
 // trophy motif, a bell rising a fifth (E5 to B5), so the ear learns it.
 // Honors the app-wide sound toggle (sounds.ts).
-import { restAfter, soundContext } from "./sound-context";
 import { isSoundEnabled } from "./sounds";
 
 /** The card's beats, in seconds from the moment it appears. */
@@ -23,8 +22,14 @@ const E5 = 659.25;
 const B5 = 987.77;
 const PENTA = [1, 1.125, 1.25, 1.5, 1.6875, 2, 2.25, 2.5, 3, 3.375];
 
-/** How long the synthetic room keeps ringing after its last voice stops. */
-const ROOM_S = 2.2;
+let shared: AudioContext | null = null;
+
+function context(): AudioContext | null {
+  if (typeof window === "undefined" || typeof window.AudioContext !== "function") return null;
+  shared ??= new window.AudioContext();
+  if (shared.state === "suspended") void shared.resume().catch(() => {});
+  return shared;
+}
 
 /** One playback's voice set, all routed through a bus that can be faded out. */
 function voices(ac: AudioContext) {
@@ -36,7 +41,7 @@ function voices(ac: AudioContext) {
   bus.connect(comp).connect(ac.destination);
   // A short synthetic room so bells ring instead of clicking off.
   const verb = ac.createConvolver();
-  const len = Math.floor(ac.sampleRate * ROOM_S);
+  const len = Math.floor(ac.sampleRate * 2.2);
   const ir = ac.createBuffer(2, len, ac.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
     const d = ir.getChannelData(ch);
@@ -50,8 +55,6 @@ function voices(ac: AudioContext) {
   const nd = noiseBuf.getChannelData(0);
   for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
   const t0 = ac.currentTime + 0.02;
-  /** When the last voice scheduled stops, in context seconds. */
-  let lastStop = t0;
 
   const out = (pan = 0, reverb = false): AudioNode => {
     const p = ac.createStereoPanner();
@@ -89,7 +92,6 @@ function voices(ac: AudioContext) {
     osc.connect(v).connect(out(o.pan, o.wet));
     osc.start(at);
     osc.stop(at + a + d + 0.05);
-    lastStop = Math.max(lastStop, at + a + d + 0.05);
   };
   const noise = (o: {
     t?: number;
@@ -118,7 +120,6 @@ function voices(ac: AudioContext) {
     src.connect(flt).connect(v).connect(out(o.pan, o.wet));
     src.start(at, Math.random());
     src.stop(at + a + d + 0.05);
-    lastStop = Math.max(lastStop, at + a + d + 0.05);
   };
   // Inharmonic partials ring like struck metal.
   const bell = (f: number, t: number, g: number, d: number): void => {
@@ -164,9 +165,7 @@ function voices(ac: AudioContext) {
     bus.gain.setValueAtTime(bus.gain.value, ac.currentTime);
     bus.gain.linearRampToValueAtTime(0, ac.currentTime + 0.25);
   };
-  /** When this playback has rung out, room included. */
-  const end = (): number => lastStop + ROOM_S;
-  return { tone, noise, motif, sparkle, fade, end };
+  return { tone, noise, motif, sparkle, fade };
 }
 
 /**
@@ -175,13 +174,12 @@ function voices(ac: AudioContext) {
  */
 export function playTrophyUnlock(tl: TrophySoundTimeline, reduced: boolean): () => void {
   if (!isSoundEnabled()) return () => {};
-  const ac = soundContext();
+  const ac = context();
   if (!ac) return () => {};
   const v = voices(ac);
   const L = tl.level;
   if (reduced) {
     v.motif(0.05, L);
-    restAfter(ac, v.end());
     return v.fade;
   }
   const rel = tl.charge + tl.chargeFor;
@@ -282,6 +280,5 @@ export function playTrophyUnlock(tl: TrophySoundTimeline, reduced: boolean): () 
   if (L >= 3)
     for (const f of [82.41, 164.81, 246.94])
       v.tone({ f, t: face, a: 0.6, d: 2.2, g: 0.03, type: "triangle", wet: true });
-  restAfter(ac, v.end());
   return v.fade;
 }

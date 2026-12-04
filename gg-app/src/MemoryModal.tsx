@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { PixelIcon } from "./PixelIcon";
+import { TrashIcon } from "@phosphor-icons/react";
 import {
   deleteJiwa,
   deleteMemory,
@@ -13,8 +13,9 @@ import {
   type Memory,
   type MemorySnapshot,
 } from "./agent";
+import { theme } from "./theme";
+import { Badge } from "./Badge";
 import { Modal } from "./Modal";
-import { Pill, SetActions, SetNote } from "./settings-ui";
 import { ListSkeleton } from "./Skeleton";
 
 interface Props {
@@ -134,7 +135,7 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
       title={
         <span className="memory-modal-title">
           <span>Brain</span>
-          {!isLoading && <small>{entries.length}</small>}
+          {!isLoading && <Badge>{entries.length}</Badge>}
           <span className="brain-tabs" role="tablist" aria-label="Brain contents">
             <button
               ref={memoryTabRef}
@@ -177,22 +178,22 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
         {isLoading ? (
           <ListSkeleton rows={4} />
         ) : error ? (
-          <>
-            <SetNote tone="bad">
+          <div className="picker-empty" role="alert">
+            <span style={{ color: theme.textMuted }}>
               Couldn't load {label}: {error}
-            </SetNote>
-            <SetActions>
-              <Pill
-                onClick={() => void (activeTab === "memories" ? refreshMemories() : refreshJiwa())}
-              >
-                Try again
-              </Pill>
-            </SetActions>
-          </>
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => void (activeTab === "memories" ? refreshMemories() : refreshJiwa())}
+            >
+              Try again
+            </button>
+          </div>
         ) : entries.length === 0 ? (
-          <SetNote>
+          <div className="memory-modal-state">
             {activeTab === "memories" ? "No durable memories yet." : "No Jiwa instructions yet."}
-          </SetNote>
+          </div>
         ) : (
           <table className="memory-table">
             <thead>
@@ -221,15 +222,16 @@ export function MemoryModal({ onClose }: Props): React.ReactElement {
                   </td>
                   <td className="memory-updated">{updatedLabel(entry.updatedAt)}</td>
                   <td className="memory-delete-cell">
-                    <Pill
-                      className="icon"
+                    <button
+                      type="button"
+                      className="memory-delete"
                       aria-label={`Delete ${activeTab === "memories" ? "memory" : "Jiwa instruction"}: ${entry.text}`}
                       title={activeTab === "memories" ? "Delete memory" : "Delete Jiwa instruction"}
                       disabled={deletingKey === `${activeTab}:${entry.id}`}
                       onClick={() => void remove(activeTab, entry)}
                     >
-                      <PixelIcon name="trash" />
-                    </Pill>
+                      <TrashIcon size={14} aria-hidden="true" />
+                    </button>
                   </td>
                 </tr>
               ))}

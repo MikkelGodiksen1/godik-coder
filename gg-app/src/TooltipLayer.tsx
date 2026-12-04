@@ -35,8 +35,6 @@ const WARM_WINDOW_MS = 300;
 const EXIT_MS = 120;
 const GAP = 6;
 const MARGIN = 8;
-/** Controls whose hints open to the right: the sidebar, the rail and the settings list. */
-const SIDE_SCOPE = ".lcol, .rail, .peek";
 
 interface Size {
   width: number;
@@ -49,32 +47,11 @@ export interface Box extends Size {
 export interface Placement {
   left: number;
   top: number;
-  side: "top" | "bottom" | "right";
+  side: "top" | "bottom";
 }
 
-/**
- * Above the anchor when it fits, else below; always clamped inside the
- * viewport. With `prefer: "right"` (the sidebar and rail) it sits beside the
- * anchor instead, so it never covers the rows around it.
- */
-export function placeTooltip(
-  anchor: Box,
-  tip: Size,
-  viewport: Size,
-  prefer: "above" | "right" = "above",
-): Placement {
-  if (
-    prefer === "right" &&
-    anchor.left + anchor.width + GAP + tip.width <= viewport.width - MARGIN
-  ) {
-    const middle = anchor.top + anchor.height / 2 - tip.height / 2;
-    const maxTop = Math.max(MARGIN, viewport.height - MARGIN - tip.height);
-    return {
-      left: anchor.left + anchor.width + GAP,
-      top: Math.min(Math.max(middle, MARGIN), maxTop),
-      side: "right",
-    };
-  }
+/** Above the anchor when it fits, else below; always clamped inside the viewport. */
+export function placeTooltip(anchor: Box, tip: Size, viewport: Size): Placement {
   const fitsAbove = anchor.top - GAP - tip.height >= MARGIN;
   const fitsBelow = anchor.top + anchor.height + GAP + tip.height <= viewport.height - MARGIN;
   const side = fitsAbove || !fitsBelow ? "top" : "bottom";
@@ -308,7 +285,6 @@ export function TooltipLayer(): React.ReactElement | null {
       active.target.getBoundingClientRect(),
       { width: corner.width, height: corner.height },
       { width: corner.right - origin.left, height: corner.bottom - origin.top },
-      active.target.closest(SIDE_SCOPE) ? "right" : "above",
     );
     at(
       `${(place.left - origin.left) / scaleX}px`,
@@ -325,9 +301,6 @@ export function TooltipLayer(): React.ReactElement | null {
   // already dropped the aria-describedby pointing at it, so it gives up its
   // role and id (the next hint may claim that id) and hides from assistive tech.
   const { leaving } = active;
-  // `data-tip="split"`: the first line is the headline, the rest a quieter detail.
-  const split = active.target.getAttribute("data-tip") === "split" && active.text.includes("\n");
-  const [head = "", ...rest] = split ? active.text.split("\n") : [];
   return createPortal(
     <div
       ref={tipRef}
@@ -336,16 +309,8 @@ export function TooltipLayer(): React.ReactElement | null {
       role={leaving ? undefined : "tooltip"}
       aria-hidden={leaving ? true : undefined}
       data-leaving={leaving ? "" : undefined}
-      data-split={split || undefined}
     >
-      {split ? (
-        <>
-          <span className="gg-tooltip-head">{head}</span>
-          {rest.length > 0 && <span className="gg-tooltip-detail">{rest.join("\n")}</span>}
-        </>
-      ) : (
-        active.text
-      )}
+      {active.text}
     </div>,
     document.body,
   );

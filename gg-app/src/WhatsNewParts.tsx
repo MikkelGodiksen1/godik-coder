@@ -1,6 +1,7 @@
 import { brandText } from "./brand";
 import type { CSSProperties } from "react";
 import type { ChangelogEntry } from "./changelog";
+import { PlateButton } from "./PlateButton";
 import { shortDate, splitItem, type WhatsNewMode } from "./whatsnew-content";
 
 /** What the lounge design receives from the window shell. */
@@ -144,7 +145,7 @@ export function ReleaseHistory({
   );
 }
 
-/** The footer's one action. Not focused on open (no ring); the window closes on Enter. */
+/** The footer's one action, GG Royale's plate. Not focused on open (no ring); the window closes on Enter. */
 export function DoneButton({
   label,
   onClose,
@@ -152,9 +153,5 @@ export function DoneButton({
   label: string;
   onClose: () => void;
 }): React.ReactElement {
-  return (
-    <button type="button" className="btn btn-primary wn-done" onClick={onClose}>
-      {label}
-    </button>
-  );
+  return <PlateButton className="wn-done" label={label} onClick={onClose} />;
 }

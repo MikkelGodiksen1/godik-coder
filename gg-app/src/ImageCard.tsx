@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { PixelIcon } from "./PixelIcon";
+import { DownloadSimpleIcon } from "@phosphor-icons/react";
 import { saveChatImage } from "./agent";
 import { toast } from "./toast";
-import { openImage } from "./ImageViewer";
 
 const LAST_DIR_KEY = "gg-image-dir";
 
@@ -63,26 +62,25 @@ function SaveImageButton({
         void saveImage();
       }}
     >
-      <PixelIcon name="download" />
+      <DownloadSimpleIcon size={14} weight="bold" aria-hidden />
     </button>
   );
 }
 
 /**
- * An image in the chat (tool output or a reply's markdown image): just the
- * picture, which opens in the app's expanded view, and a save button that
- * shows on its corner on hover. `inline` renders span-only markup, for use
- * inside a <p>.
+ * An image in the chat (tool output or a reply's markdown image): opens in the
+ * default viewer when it has a file, and saves through the button at its
+ * bottom-right corner. `inline` renders span-only markup, for use inside a <p>.
  */
 export function ImageCard({
   src,
   alt,
   path,
-  original,
   caption,
   title,
   inline = false,
   className,
+  onOpen,
   onLoad,
   onError,
 }: {
@@ -90,36 +88,47 @@ export function ImageCard({
   alt: string;
   /** The image's file, when it has one: opens on click and is what gets saved. */
   path?: string;
-  /** Set when `src` is a downscaled preview of this file: the viewer opens the file. */
-  original?: string;
   /** Text under the image; omitted for images without a file. */
   caption?: string;
   title?: string;
   inline?: boolean;
   className?: string;
+  onOpen?: () => void;
   onLoad?: () => void;
   onError?: () => void;
 }): React.ReactElement {
   const Root = inline ? "span" : "figure";
   const name = caption ?? path?.split(/[/\\]/).pop() ?? "image";
-  // Just the picture, like a photo in a message: its name is the tooltip.
-  const image = <img className="img-thumb" src={src} alt={alt} onLoad={onLoad} onError={onError} />;
+  const image = (
+    <>
+      <img className="img-thumb" src={src} alt={alt} onLoad={onLoad} onError={onError} />
+      {caption && <span className="img-cap">{caption}</span>}
+    </>
+  );
   return (
-    <Root className={`img-card img-card-clickable${className ? ` ${className}` : ""}`}>
-      <button
-        type="button"
-        className="img-open"
-        aria-label={`Open ${name}`}
-        title={title ?? caption}
-        onClick={(e) => {
-          // A markdown image can sit inside a link; opening the image must not follow it too.
-          e.preventDefault();
-          e.stopPropagation();
-          openImage(src, e.currentTarget, alt, original);
-        }}
-      >
-        {image}
-      </button>
+    <Root
+      className={`img-card${onOpen ? " img-card-clickable" : ""}${caption ? " has-cap" : ""}${
+        className ? ` ${className}` : ""
+      }`}
+    >
+      {onOpen ? (
+        <button
+          type="button"
+          className="img-open"
+          aria-label={`Open ${name}`}
+          title={title}
+          onClick={(e) => {
+            // A markdown image can sit inside a link; opening the image must not follow it too.
+            e.preventDefault();
+            e.stopPropagation();
+            onOpen();
+          }}
+        >
+          {image}
+        </button>
+      ) : (
+        image
+      )}
       <SaveImageButton src={src} path={path} name={name} />
     </Root>
   );

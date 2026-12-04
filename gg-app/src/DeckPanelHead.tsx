@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { PixelIcon } from "./PixelIcon";
+import { Icon } from "./icons";
 
 /** A panel's header: its name, then "esc" and a close key on the right. */
 export function PanelHead({
@@ -26,7 +26,7 @@ export function PanelHead({
         title="Close"
         onClick={onClose}
       >
-        <PixelIcon name="close" />
+        <Icon name="xmark" size={13} />
       </button>
     </div>
   );

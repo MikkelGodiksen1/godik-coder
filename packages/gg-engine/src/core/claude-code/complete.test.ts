@@ -5,7 +5,8 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type * as GgCore from "@kenkaiiii/gg-core";
-import { describe, expect, it, vi } from "vitest";
+import { KeychainUnavailableError, setKeychainCheck } from "@kenkaiiii/gg-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Keep the real ~/.gg install out of these tests: the binary always looks missing.
 vi.mock("@kenkaiiii/gg-core", async (importOriginal) => ({
@@ -205,5 +206,25 @@ describe("resolveClaudeCodeProcess", () => {
     await expect(resolveClaudeCodeProcess(signedIn, "anthropic", "/tmp", install)).rejects.toThrow(
       "Couldn't download Claude Code: Claude Code download failed (HTTP 503).",
     );
+  });
+});
+
+describe("resolveClaudeCodeProcess without a keychain", () => {
+  afterEach(() => setKeychainCheck(async () => {}));
+
+  it("starts no Claude Code process and explains how to retry", async () => {
+    setKeychainCheck(async () => {
+      throw new KeychainUnavailableError("A default keychain could not be found.");
+    });
+    const install = vi.fn(async () => "/never");
+    await expect(
+      resolveClaudeCodeProcess(
+        { hasClaudeCodeLogin: async () => true },
+        "anthropic",
+        "/tmp",
+        install,
+      ),
+    ).rejects.toThrow(/keychain can't be reached.*try again/s);
+    expect(install).not.toHaveBeenCalled();
   });
 });
