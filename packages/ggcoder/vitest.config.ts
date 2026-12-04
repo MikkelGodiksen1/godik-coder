@@ -1,10 +1,16 @@
 import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
+import { isolateTestHome } from "./src/test-support/isolated-home.ts";
+
+// Before any worker starts: no test may read or write the user's real ~/.gg.
+isolateTestHome();
 
 export default defineConfig({
   test: {
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    globalSetup: ["src/test-support/vitest-global-setup.ts"],
+    setupFiles: ["src/test-support/vitest-home-guard.ts"],
     // Ink suppresses incremental frame writes when `is-in-ci` detects CI
     // (CI=true on GitHub Actions), which empties every rendered frame and
     // breaks all TUI rendering assertions. Force non-CI inside test workers.

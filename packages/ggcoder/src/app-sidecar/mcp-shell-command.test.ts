@@ -76,6 +76,26 @@ describe("runMcpShellCommand", () => {
     expect((await loadServers(cwd)).some((s) => s.config.name === "airtable")).toBe(false);
   });
 
+  it("reports a sign-in that couldn't be saved or deleted", async () => {
+    const fail = vi.fn(async () => {
+      throw new Error("The MCP sign-in file is damaged.");
+    });
+    const d = deps({ saveOAuthClient: fail, clearOAuth: fail });
+    const added = await runMcpShellCommand(
+      "claude mcp add --transport http --client-id cid linear https://mcp.example.test/mcp",
+      d,
+    );
+    expect(added.exitCode).toBe(1);
+    expect(added.output).toContain('Added "linear"');
+    expect(added.output).toContain("wasn't saved. The MCP sign-in file is damaged.");
+    expect(d.sync).toHaveBeenCalledWith("linear");
+
+    const removed = await runMcpShellCommand("claude mcp remove linear", d);
+    expect(removed.exitCode).toBe(1);
+    expect(removed.output).toContain('Removed "linear"');
+    expect(removed.output).toContain("wasn't deleted. The MCP sign-in file is damaged.");
+  });
+
   it("probes instead when this window doesn't load MCP", async () => {
     const d = deps({ sync: vi.fn(async () => ({ here: null, others: 0 })) });
     const out = await runMcpShellCommand("claude mcp add s -- npx s", d);

@@ -2742,10 +2742,10 @@ export async function removeMcpServer(
   name: string,
   scope: "global" | "project",
   cwd?: string,
-): Promise<{ removed: boolean }> {
+): Promise<{ removed: boolean; warning?: string }> {
   try {
     await waitForReady();
-    return await invoke<{ removed: boolean }>("agent_mcp_remove", {
+    return await invoke<{ removed: boolean; warning?: string }>("agent_mcp_remove", {
       name,
       scope,
       cwd: cwd ?? null,
