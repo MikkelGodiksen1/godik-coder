@@ -8,7 +8,7 @@ export type {
 } from "./client.js";
 export { createElicitationBridge, MCP_ELICIT_TIMEOUT_MS } from "./elicitation-bridge.js";
 export type { ElicitationBridge, ElicitationPrompt } from "./elicitation-bridge.js";
-export { McpOAuthStore } from "./oauth-store.js";
+export { McpAuthStoreError, McpOAuthStore } from "./oauth-store.js";
 export {
   McpOAuthProvider,
   mcpOAuthRedirectUrl,
