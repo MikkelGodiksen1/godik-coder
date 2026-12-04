@@ -1,8 +1,8 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { useTheme } from "../theme/theme.js";
-import { CODER_NAME, MAKER_NAME } from "../../core/brand.js";
-import { getModel } from "../../core/model-registry.js";
+import { CODER_NAME, MAKER_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
+import { getModel } from "@kenkaiiii/gg-core";
 import { useTerminalSize } from "../hooks/useTerminalSize.js";
 import type { Provider } from "@kenkaiiii/gg-ai";
 

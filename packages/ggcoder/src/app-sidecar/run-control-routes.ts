@@ -1,4 +1,4 @@
-import { MENTOR_NAME } from "../core/brand.js";
+import { MENTOR_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import type http from "node:http";
 import { resolveFastModeModel, type Provider, type ThinkingLevel } from "@kenkaiiii/gg-ai";
 import {
@@ -8,16 +8,16 @@ import {
   localModelShortName,
   parseLocalModelId,
   requiredKeyLabel,
-} from "@kenkaiiii/gg-core";
-import { getModel, getAllModels } from "../core/model-registry.js";
-import {
+  getModel,
+  getAllModels,
   getNextThinkingLevel,
   getSupportedThinkingLevels,
   isThinkingLevelSupported,
-} from "../core/thinking-level.js";
-import { log } from "../core/logger.js";
-import { orderReviewingPlan } from "../core/plan-handoff.js";
-import { openCodeCatalogs } from "../core/opencode-catalog-store.js";
+  log,
+} from "@kenkaiiii/gg-core";
+import { openCodeCatalogs } from "@kenkaiiii/gg-engine/internal/core/opencode-catalog-store.js";
+import { setGoalStopped } from "@kenkaiiii/gg-engine/internal/core/goals-store.js";
+import { orderReviewingPlan } from "@kenkaiiii/gg-engine/internal/core/plan-handoff.js";
 import { readBody, json } from "./http.js";
 import {
   ALL_PROVIDERS,
@@ -27,6 +27,19 @@ import {
   persistThinkingLevel,
 } from "./app-settings.js";
 import type { SessionRouteContext } from "./route-context.js";
+
+const STOP_SOURCES = new Set(["esc", "button", "goal_pause", "live_preview"]);
+
+/** What the user stopped the run with, from the /cancel body; null when unsaid. */
+export function stopSource(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const source = (JSON.parse(raw) as { source?: unknown }).source;
+    return typeof source === "string" && STOP_SOURCES.has(source) ? source : null;
+  } catch {
+    return null;
+  }
+}
 
 /** How long the ChatGPT plan's model list is trusted before it is read again. */
 const PLAN_MODELS_TTL_MS = 10 * 60_000;
@@ -474,6 +487,13 @@ export function handleRunControlRoutes(
 
   if (method === "POST" && url === "/cancel") {
     void (async () => {
+      const raw = await readBody(req, res);
+      if (raw === null) return;
+      const source = stopSource(raw);
+      log("INFO", "run-control", "stop requested", {
+        source: source ?? "unknown",
+        running: String(ctx.runLifecycle.running),
+      });
       // Even between task runs, cancellation stops the sweep. Active provider
       // ownership invokes the full abort hook exactly once through lifecycle.
       ctx.taskRunAll = false;
@@ -482,6 +502,7 @@ export function handleRunControlRoutes(
       ctx.ruleSuggestions.clear();
       // ...and a Mentor-ordre still waiting for GC's turn to end.
       ctx.mentorOrders.clear("stopped");
+      ctx.stopFixAll();
       if (!ctx.runLifecycle.running) {
         ctx.kenAutoAbort.abort();
         ctx.kenAutoAbort = new AbortController();
@@ -514,7 +535,27 @@ export function handleRunControlRoutes(
         runState: ctx.runLifecycle.state,
         drained,
       });
-      if (result.status === "cancelled") void ctx.trophies.count("cancels", ctx.sessionId);
+      if (result.status === "cancelled") {
+        void ctx.trophies.count("cancels", ctx.sessionId);
+        // The transcript says the run was stopped, and how, now and on reopen.
+        void ctx.session.persistAppMarker("run_stopped", { source }).catch(() => {});
+        ctx.broadcast("run_stopped", { source });
+      }
+      // A goal the user stopped stays stopped: reopening it mustn't rerun
+      // the turn they cancelled as if the app had crashed mid-work.
+      const goal = ctx.goal;
+      if (result.status === "cancelled" && goal) {
+        void setGoalStopped(goal.dir, true, new Date())
+          .then((updated) => {
+            if (updated && ctx.goal?.dir === goal.dir)
+              ctx.goal = { dir: goal.dir, record: updated };
+          })
+          .catch((err: unknown) =>
+            log("WARN", "app-sidecar", "marking the goal stopped failed", {
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+      }
     })().catch((error) => {
       ctx.broadcast("cancel_failed", { error: "cancel_failed", runState: ctx.runLifecycle.state });
       json(res, 500, {
@@ -543,7 +584,10 @@ export function handleRunControlRoutes(
         ctx.injectedAutopilotPrompts = [];
         ctx.clearPendingPlan();
         ctx.ruleSuggestions.reset();
-        ctx.broadcast("session_reset", {});
+        // The new file comes along, so the sidebar matches this window to it at once.
+        ctx.broadcast("session_reset", {
+          sessionPath: ctx.session.getState().sessionPath || undefined,
+        });
         // The new conversation's file, so a daemon restart reopens it.
         json(res, 200, { ok: true, sessionPath: ctx.session.getState().sessionPath ?? null });
         void ctx.trophies.count("newSessions", ctx.sessionId);
@@ -607,7 +651,14 @@ export function handleRunControlRoutes(
         await ctx.session.newSession(true);
         ctx.injectedAutopilotPrompts = [];
         const planTotal = await ctx.activateApprovedPlan(planPath);
-        ctx.broadcast("session_reset", { planTotal });
+        // The build continues the planning conversation, so it keeps its title.
+        // Its new file comes along too: without it the sidebar listed the
+        // conversation twice until the run's end brought the file.
+        ctx.broadcast("session_reset", {
+          planTotal,
+          sessionTitle: ctx.session.getSessionPreview() || undefined,
+          sessionPath: ctx.session.getState().sessionPath || undefined,
+        });
         ctx.broadcast("plan_progress", ctx.planProgressPayload());
         json(res, 200, { ok: true, planTotal });
         void ctx.trophies.count("plansApproved", ctx.sessionId);

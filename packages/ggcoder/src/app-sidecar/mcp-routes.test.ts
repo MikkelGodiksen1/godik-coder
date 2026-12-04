@@ -4,8 +4,8 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getServer } from "../core/mcp/index.js";
-import { useFakeHome } from "../test-support/fake-home.js";
+import { getServer } from "@kenkaiiii/gg-engine/internal/core/mcp/index.js";
+import { useFakeHome } from "@kenkaiiii/gg-engine/internal/test-support/fake-home.js";
 import { handleMcpRoutes } from "./mcp-routes.js";
 import type { SessionRouteContext } from "./route-context.js";
 

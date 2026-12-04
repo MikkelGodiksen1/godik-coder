@@ -1,10 +1,13 @@
-import type { AppErrorPayload } from "../app-error.js";
-import type { ToolDetail } from "../core/session-export.js";
+import type { AppErrorPayload } from "@kenkaiiii/gg-engine/internal/app-error.js";
+import type { ToolDetail } from "@kenkaiiii/gg-engine/internal/core/session-export.js";
+import type { PrAnswer, PrCardData } from "@kenkaiiii/gg-protocol";
 
 // item kinds that are reconstructed from persisted session data.
 export interface HistoryEntryForWire {
   role: "user" | "assistant";
   text: string;
+  /** Epoch ms the message was recorded (user and assistant text rows only). */
+  at?: number;
   images?: string[];
   /** Attached files and videos, by name (images ride `images`). */
   attachments?: Array<{ kind: "file" | "video"; name: string }>;
@@ -70,6 +73,12 @@ export interface HistoryEntryForWire {
   };
   /** Where the conversation reopened for its branch (persisted `checkout` marker). */
   checkoutNotice?: string;
+  /** The user stopped the run here (persisted `run_stopped` marker). */
+  stopped?: { source: string | null };
+  /** A PR card, at the place the live card went (persisted `pr_card` marker). */
+  prCard?: PrCardData;
+  /** On a user row: the PR card this message answered (persisted `user_hint`). */
+  prAnswer?: PrAnswer;
   toolImages?: Array<{ src: string; path?: string }>;
   subagentGroup?: Array<{
     agentName?: string;

@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { AtIcon, XIcon } from "@phosphor-icons/react";
-import { theme } from "./theme";
+import { PixelIcon } from "./PixelIcon";
 import { pinSize, usePresenceList } from "./usePresenceList";
 
 /** Exit duration of `.mention-bar.leaving` / `.mention-chip.leaving`: equal to `--dur-strip-out` in App.css; scripts/motion-tokens.test.mjs enforces it. */
@@ -41,18 +40,15 @@ export function ReferencedFiles({
           className={`mention-chip${leaving ? " leaving" : ""}`}
           inert={leaving}
           title={p}
-          style={{ background: theme.surface1, borderColor: theme.border }}
         >
-          <AtIcon size={11} className="mention-chip-at" style={{ color: theme.accent }} />
-          <span className="mention-chip-name" style={{ color: theme.code }}>
-            {p}
-          </span>
+          <PixelIcon name="at" className="mention-chip-at" />
+          <span className="mention-chip-name">{p}</span>
           <button
             className="mention-chip-remove"
             aria-label={`Remove ${p}`}
             onClick={() => onRemove(p)}
           >
-            <XIcon size={12} />
+            <PixelIcon name="close" />
           </button>
         </div>
       ))}

@@ -7,7 +7,7 @@ import type { AutopilotRunnerContext } from "./autopilot-runner.js";
 // Autopilot's loop is covered by autopilot-cycle tests; here it just injects
 // one Ken prompt and one plan implementation, so the test is about which
 // events those injected runs broadcast.
-vi.mock("../core/autopilot-cycle.js", async (importOriginal) => ({
+vi.mock("@kenkaiiii/gg-engine/internal/core/autopilot-cycle.js", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   driveAutopilotCycle: vi.fn(
     async (deps: {
@@ -24,8 +24,9 @@ vi.mock("../core/autopilot-cycle.js", async (importOriginal) => ({
 
 const { handlePromptRoutes } = await import("./prompt-routes.js");
 const { createAutopilotRunner } = await import("./autopilot-runner.js");
-const { AutopilotRuleSuggestions } = await import("../core/autopilot-rule-suggestions.js");
-const { MentorOrders } = await import("../core/mentor-order.js");
+const { AutopilotRuleSuggestions } =
+  await import("@kenkaiiii/gg-engine/internal/core/autopilot-rule-suggestions.js");
+const { MentorOrders } = await import("@kenkaiiii/gg-engine/internal/core/mentor-order.js");
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -80,6 +81,7 @@ function promptContext(running = false) {
     runAgent,
     runAutopilotCycle: vi.fn(async () => {}),
     runStrandedQueue: vi.fn(async () => {}),
+    fixAllHolds: async () => null,
     ruleSuggestions: new AutopilotRuleSuggestions(() => {}),
     mentorOrders: new MentorOrders({ broadcast: () => {}, persist: async () => {} }),
     fireMentorOrderWhenIdle: vi.fn(),
@@ -218,6 +220,7 @@ function runnerContext(
       persistAppMarker: vi.fn(async (kind: string, data: unknown, offset?: number) => {
         order.push(`marker:${kind}:${JSON.stringify(data)}:${offset}`);
       }),
+      getVerificationEvidence: () => [],
       getVerificationProblem: () => null,
       getMessages: () => [],
       getPlanMode: () => false,
@@ -256,6 +259,7 @@ function runnerContext(
     offerPendingPlan: vi.fn(),
     deactivateApprovedPlan: vi.fn(),
     taskRunAll: false,
+    fixAllHolds: async () => null,
     ruleSuggestions: new AutopilotRuleSuggestions(() => {}),
     mentorOrders: new MentorOrders({ broadcast: () => {}, persist: async () => {} }),
     runClaim: { active: false, claim: () => true, release: vi.fn() },

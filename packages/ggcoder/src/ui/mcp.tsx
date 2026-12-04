@@ -1,7 +1,7 @@
-import { CODER_NAME, MAKER_NAME } from "../core/brand.js";
+import { CODER_NAME, MAKER_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 import readline from "node:readline/promises";
 import chalk from "chalk";
-import type { MCPScope, MCPServerConfig } from "../core/mcp/index.js";
+import type { MCPScope, MCPServerConfig } from "@kenkaiiii/gg-engine/internal/core/mcp/index.js";
 import { renderLogoBlock } from "../cli/shared.js";
 
 const PRIMARY = "#60a5fa";

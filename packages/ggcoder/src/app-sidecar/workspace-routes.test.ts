@@ -1,11 +1,13 @@
 import type http from "node:http";
 import { Readable } from "node:stream";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionRouteContext } from "./route-context.js";
 
 const discoverProjects = vi.fn(async (_options: Record<string, unknown>) => []);
-vi.mock("../core/project-discovery.js", () => ({
+vi.mock("@kenkaiiii/gg-engine/internal/core/project-discovery.js", () => ({
   discoverProjects: (options: Record<string, unknown>) => discoverProjects(options),
 }));
 vi.mock("./app-settings.js", async (importOriginal) => ({
@@ -17,7 +19,7 @@ vi.mock("./app-settings.js", async (importOriginal) => ({
   })),
 }));
 
-const { handleWorkspaceRoutes } = await import("./workspace-routes.js");
+const { handleWorkspaceRoutes, tempRoots } = await import("./workspace-routes.js");
 
 function get(url: string, agentDir: string): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve) => {
@@ -54,8 +56,24 @@ describe("GET /projects", () => {
     // Built with the platform's separators (backslashes on Windows).
     expect(discoverProjects.mock.calls[0]?.[0]).toMatchObject({
       projectsRoot: "/home/u/gg-projects",
-      excludeRoots: [path.join("/home/u/.gg", "goals"), path.join("/home/u/.gg", "worktrees")],
+      excludeRoots: [
+        path.join("/home/u/.gg", "goals"),
+        path.join("/home/u/.gg", "worktrees"),
+        // Chat's and Motion's folders have their own lists (regression: GG Chat as a project).
+        path.join("/home/u/gg-projects", "GG Chat"),
+        path.join("/home/u/gg-projects", "GG Motion"),
+        ...tempRoots(),
+      ],
     });
+  });
+
+  // Regression: hundreds of benchmark scratch dirs were listed as projects, so
+  // removing one only brought up the next look-alike.
+  it("never lists folders in the OS temp folder as projects", async () => {
+    await get("/projects", "/home/u/.gg");
+    const roots = (discoverProjects.mock.calls[0]?.[0] as { excludeRoots: string[] }).excludeRoots;
+    expect(roots).toContain(path.resolve(os.tmpdir()));
+    expect(roots).toContain(path.resolve(fs.realpathSync(os.tmpdir())));
   });
 });
 

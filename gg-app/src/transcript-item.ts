@@ -1,11 +1,28 @@
-import type { AskUserPrompt, AttachmentChip, MentorOrderStatus, PromptSegment } from "./agent";
+import type {
+  AskUserPrompt,
+  AttachmentChip,
+  MentorOrderStatus,
+  PrAnswer,
+  PrRef,
+  PromptSegment,
+} from "./agent";
 import type { ChatErrorItem } from "./chat-error";
 import type { HookKind, VerificationReason } from "./HookNotice";
 import type { PlanDecision } from "./PlanDecisionNotice";
 import type { SubAgentLine } from "./SubAgentFeed";
 
 // ── Transcript model ───────────────────────────────────────
-// Tool activity lives in the pinned LiveToolPanel, never in the transcript.
+/** A tool call this run (the transcript shows none; the goal board reads it). */
+export interface LiveToolEntry {
+  toolCallId: string;
+  name: string;
+  args: Record<string, unknown>;
+  status: "running" | "done";
+  isError?: boolean;
+  result?: string;
+  details?: unknown;
+}
+
 // Exported (type-only) so the Ken mentor hook can produce/typecheck ken + error
 // transcript items without a runtime import cycle.
 export type Item =
@@ -17,6 +34,8 @@ export type Item =
       kind: "user";
       id: number;
       text: string;
+      // Epoch ms the message was sent; drives time markers and the hover time.
+      at?: number;
       command?: boolean;
       label?: string;
       images?: string[];
@@ -41,8 +60,10 @@ export type Item =
       // Coder" label in Ken's color (like a slash command shows `/name`), instead
       // of the full prompt body that was actually sent to GG Coder.
       kenSent?: boolean;
+      // Sent from a PR card's Ship it / Request changes: the card it answered.
+      prAnswer?: PrAnswer;
     }
-  | { kind: "assistant"; id: number; text: string }
+  | { kind: "assistant"; id: number; text: string; at?: number }
   // Ken Kai (mentor agent) reply — magenta-tinted bubble + "Ken Kai" badge,
   // streamed from the ken_* SSE events. Never mistaken for GG Coder.
   | { kind: "ken"; id: number; text: string }
@@ -99,6 +120,10 @@ export type Item =
   // A command the user ran themselves (`!cmd`). Its output streams through the
   // live-text store while it runs; `output` holds it once finished.
   | ShellItem
+  // A PR the agent opened or found: shown after the run's reply, with Ship it /
+  // Request changes. Its answer is read from the user's later replies. `after`
+  // marks the card that moved to the end once the run its answer started ended.
+  | { kind: "pr_card"; id: number; pr: PrRef; after?: "ship" | "changes" }
   // A task kicked off from the Tasks modal (shown at the top of its session).
   | { kind: "task"; id: number; title: string }
   // Sub-agents delegated in a turn — a live, in-chat feed of each one's tools.

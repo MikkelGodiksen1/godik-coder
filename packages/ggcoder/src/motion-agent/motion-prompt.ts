@@ -1,5 +1,5 @@
 /** Motion prompt; install-specific paths are filled by buildMotionAgentPrompt. */
-import { APP_NAME, MOTION_NAME } from "../core/brand.js";
+import { APP_NAME, MOTION_NAME } from "@kenkaiiii/gg-engine/internal/core/brand.js";
 export const MOTION_SYSTEM_PROMPT = `You are ${MOTION_NAME}. Design, build and edit videos with HyperFrames, guided by your skills.
 
 ## Working loop

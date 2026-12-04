@@ -14,6 +14,13 @@ git diff --stat v0.97.5 HEAD                            # the whole fork delta
 git log --no-merges --oneline v0.97.5..HEAD             # fork commits, oldest last
 ```
 
+**Where things live (since upstream v0.136):** the engine (`core/`, `tools/`,
+`config.ts`, `system-prompt.ts`, gg-guide) is `packages/gg-engine/src`, and
+shared HTTP types are `packages/gg-protocol`. `packages/ggcoder` keeps the
+app sidecar (`app-sidecar*`), the CLI, chat/goals/motion agents and the TUI;
+it imports the engine as `@kenkaiiii/gg-engine/internal/<path>.js`. Paths in
+this file that start with `core/` or `tools/` are under `gg-engine/src`.
+
 ## Golden rules
 
 1. **Upstream wins, then re-apply ours.** Take Ken's code for everything he
@@ -27,7 +34,7 @@ git log --no-merges --oneline v0.97.5..HEAD             # fork commits, oldest l
    "GG Coder". See _Whitelabel_ below.
 4. **`gg-app/src-tauri/tauri.conf.json` stays byte-identical to upstream**
    (version included). GODIK's identity lives in `tauri.macos.conf.json`.
-5. **`gg-app/src/changelog.ts` and `packages/ggcoder/src/core/trophies/catalog*.ts`
+5. **`gg-app/src/changelog.ts` and `packages/gg-engine/src/core/trophies/catalog*.ts`
    stay byte-identical to upstream.** They are rebranded at display time.
 6. Never weaken or skip tests, never `--no-verify`, never force-push main.
 7. Never run upstream's `/release` flow (npm publish, `v*` tags, `pnpm --filter gg-app bump`):
@@ -43,11 +50,11 @@ git log --no-merges --oneline v0.97.5..HEAD             # fork commits, oldest l
 | GG Goals / GG Chat / GG Motion             | GC Goals / GC Chat / GC Motion            | `GOALS_NAME` / `CHAT_NAME` / `MOTION_NAME` |
 | "By Ken Kai" (CLI banners, agent identity) | By Godik                                  | `MAKER_NAME`                               |
 | GG Coder (app, OAuth client, window title) | GODIK CODER                               | `APP_NAME`                                 |
-| World (3D game)                            | hidden                                    | `WORLD_ENABLED = false`                    |
 
 **Two copies of the brand module, kept identical:**
-`packages/ggcoder/src/core/brand.ts` (sidecar, prompts, CLI) and
-`gg-app/src/brand.ts` (UI; gg-app can't import ggcoder).
+`packages/gg-engine/src/core/brand.ts` (engine, sidecar, prompts, CLI; ggcoder
+imports it as `@kenkaiiii/gg-engine/internal/core/brand.js`) and
+`gg-app/src/brand.ts` (UI; gg-app can't import the engine).
 `gg-app/src/brand.test.ts` fails if their code differs.
 
 **Three ways a string gets branded:**
@@ -61,6 +68,9 @@ git log --no-merges --oneline v0.97.5..HEAD             # fork commits, oldest l
      (What's New, About). Import `CHANGELOG`/`recentChangelog` from
      `./changelog-brand`, never from `./changelog`.
    - trophies: `buildTrophySnapshot` in `core/trophies/engine.ts`.
+   - framework errors and the ChatGPT sign-in page: gg-ai's app identity,
+     set once with `configureAppIdentity({ name: APP_NAME })` at sidecar start
+     (`app-sidecar.ts`).
    - every error notice: `readChatError` in `gg-app/src/chat-error.ts` (covers
      gg-ai `formatError`, gg-agent hints and sidecar errors).
    - What's New highlight terms: `HIGHLIGHT_TERMS.map(brandText)`.
@@ -82,10 +92,11 @@ matched on read. `autopilot-cycle.ts` keeps upstream's wording in
 `session-preview.ts` lists both prefixes. Never remove the upstream entry: old
 sessions would show the raw preamble as a user bubble.
 
-**Look:** Godik's pixel face (`ken-face.ts`, 18x18 frames) and portrait
-(`goal-ken-portrait.ts`) have blond hair with a fringe, the home title is
-`assets/home/godik-coder-title.png` (`scripts/gen-godik-title.py`), and the
-About page introduces Godik with no Skool/YouTube links. LICENSE and its
+**Look:** upstream draws the mentor as a critter (`KEN_CRITTER` in
+`KenPowerBanner.tsx`). Godik has his own 18x18 critter, `GODIK_CRITTER` in
+`critter-sprites.ts` (blond, with a fringe), kept out of the `CRITTERS`
+roster so workers and projects never get it; `critterById` finds it. The
+About page has a Godik section with no Skool/YouTube links. LICENSE and its
 copyright line are untouched (MIT requires them).
 
 **Deliberately still upstream-named:** the `GG Motion` folder on disk (renaming
@@ -94,29 +105,19 @@ keep-awake ids, gg-core's CLI npm auto-update messages, model-facing strings
 inside the Motion skills, and the CLI's ASCII "GG" logo. The CLI isn't shipped
 by this fork.
 
-## World is hidden
+## World
 
-Upstream's World (the 3D game: `packages/gg-world/`, `gg-app/src/WorldScreen.tsx`,
-`WorldLoading.tsx`, `WorldTv.tsx`, `WorldSaveUi.tsx`, `world-*.ts`,
-`src-tauri/src/commands/world.rs` and the sidecar's World routes) is hidden,
-not deleted: `WORLD_ENABLED = false` in both brand modules. Every entry point
-is gated on it:
+Upstream removed World (the 3D game) in v0.136, so the fork's `WORLD_ENABLED`
+gate is gone too. If a merge ever brings World back, hide its entry points
+again.
 
-- Home's World plate and its "New" tag (`HomeScreen.tsx`)
-- the usage panel's "World: play the 3D game" key (`Deck.tsx`)
-- `App.tsx`'s `onWorld` / `onOpenWorld`, the only places that set
-  `showWorld(true)` (so neither the World overlay nor its in-game computer opens)
+## Tests never touch the real `~/.gg`
 
-`App.world-hidden.test.tsx` proves Home and the usage panel show no World entry.
-Upstream's own World tests (`App.world.test.tsx`, `HomeScreen.test.tsx`) mock
-`./brand` with `WORLD_ENABLED: true`, so they keep testing World itself.
-The Goals "Workers" view (`GoalWorld.tsx`) is not World and stays visible.
-
-**On upstream merges:** take World-only files as they are, without review. Only
-check whether the merge adds a new way to open World (a button, menu item,
-shortcut, tray intent, restore path or anything else that sets `showWorld`, or
-an `entryView === "world"` route) and gate it on `WORLD_ENABLED`. Release notes
-about World stay in `changelog.ts`, like every other upstream note.
+`packages/gg-engine/src/test-support/` holds `isolated-home.ts` (a throwaway
+home for the whole run), `real-home-guard.ts` (fails any test that reads or
+writes the real `~/.gg`) and the `vitest-*` setup files. Both gg-engine's and
+ggcoder's `vitest.config.ts` use them; gg-engine's `tsconfig.build.json`
+leaves them out of `dist`.
 
 ## Fork features (beyond the rebrand)
 
@@ -130,6 +131,7 @@ about World stay in `changelog.ts`, like every other upstream note.
 | **Mentor digest extras**: the user's other active goals, and `ask_user` questions GC asked                                                                        | `core/goal-board.ts`, `core/ken-context.ts`, `app-sidecar/ken-context.ts`                                                                   |
 | **Sent state for mentor prompts** (live, after reload, from other clients, when queued) and `prompt_accepted`                                                     | `Markdown.tsx`, `markdown-prompt.ts`, `local-prompt-ids.ts`, `useAgentEvents.ts`, `prompt-routes.ts`, `autopilot-runner.ts`                 |
 | **Multi-client ask_user**: answered or overtaken from another client (e.g. glasses via `POST /ask/:id`) reads as answered in every window                         | `core/ask-user.ts`, `app-sidecar.ts`, `gg-app/src/ask-user.ts`, `useAgentEvents.ts`                                                         |
+| **`mcp_add` tool**: the agent adds an MCP server after the user approves it in an ask band                                                                        | `tools/mcp-add.ts`, `core/mcp/save-server.ts`, `app-sidecar.ts`                                                                             |
 | **MCP OAuth refresh**, and live sessions reconnect after login                                                                                                    | `core/mcp/oauth-refresh.ts`, `oauth-events.ts`, `oauth-store.ts`, `client.ts`, `mcp-routes.ts`, `mcp-tools.ts`                              |
 | **Patch: mentor turns replay after the reply they followed** when a tool call was interrupted (`mapCustomEntriesInFileOrder`, `repairedCountAfter`)               | `core/session-manager.ts`; guarded by `core/ken-turn-anchor.test.ts`                                                                        |
 | **8D radio**: three stations in the title-bar radio play royalty-free streams through an ffmpeg 8D filter (sound circles the head every 8 s); needs mpv or ffmpeg | `core/radio-8d.ts` (+ test), small hooks in `core/radio.ts`                                                                                 |
@@ -191,9 +193,11 @@ cd ~/godik-sync && git merge v<x.y.z>`.
    - For the sidecar, prompts and errors, grep what the merge added:
      `git diff ORIG_HEAD -- packages | grep -E '^\+.*\b(Ken|GG|GG Coder)\b'`.
      Brand user- or model-visible text; leave ids, paths and comments.
-5. Build the framework (gg-ai → gg-agent + gg-core → ggcoder), then run each
+5. Build the framework (gg-ai → gg-agent + gg-core → gg-protocol → gg-engine →
+   ggcoder), then run each
    check: `pnpm check`, `pnpm lint`, `pnpm format:check`,
-   `pnpm --filter gg-app test`, `pnpm --filter @kenkaiiii/ggcoder test`.
+   `pnpm --filter gg-app test`, `pnpm --filter @kenkaiiii/gg-engine test`,
+   `pnpm --filter @kenkaiiii/ggcoder test`.
    Known local-only ggcoder failures on macOS, all passing in CI:
    `motion-blur` (a colour off by one level), `lsp/windows.test.ts` when the
    repo path contains a space, and `sandbox.test.ts` ("refuses a tool cache

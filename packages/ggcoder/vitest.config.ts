@@ -1,16 +1,23 @@
 import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
-import { isolateTestHome } from "./src/test-support/isolated-home.ts";
+import { isolateTestHome } from "../gg-engine/src/test-support/isolated-home.ts";
 
 // Before any worker starts: no test may read or write the user's real ~/.gg.
+// GODIK CODER: the guard lives in gg-engine, which runs it for its own tests too.
 isolateTestHome();
 
+// Workspace packages resolve to their src/, so tests need no build. Vite's
+// default conditions are listed too because setting the option replaces them.
+const conditions = ["@kenkaiiii/source", "module", "node", "development|production"];
+
 export default defineConfig({
+  resolve: { conditions },
+  ssr: { resolve: { conditions } },
   test: {
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
-    globalSetup: ["src/test-support/vitest-global-setup.ts"],
-    setupFiles: ["src/test-support/vitest-home-guard.ts"],
+    globalSetup: ["../gg-engine/src/test-support/vitest-global-setup.ts"],
+    setupFiles: ["../gg-engine/src/test-support/vitest-home-guard.ts"],
     // Ink suppresses incremental frame writes when `is-in-ci` detects CI
     // (CI=true on GitHub Actions), which empties every rendered frame and
     // breaks all TUI rendering assertions. Force non-CI inside test workers.
